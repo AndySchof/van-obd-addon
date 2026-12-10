@@ -1,5 +1,5 @@
 name: Van OBD
-version: "0.1.0"
+version: "0.2.0"
 slug: van_obd
 description: Live engine data from an OBD adapter (Bluetooth or USB), trip recording and an engine dashboard.
 url: https://github.com/AndySchof/van-obd-addon
@@ -26,9 +26,21 @@ options:
   serial_port: /dev/ttyUSB0
   engine_litres: 2.0
   publish_seconds: 2
+  upload: none
+  drive_url: ""
+  drive_key: ""
+  github_repo: ""
+  github_token: ""
+  github_folder: trips
 schema:
   connection: list(ble|usb|demo)
   adapter: str?
   serial_port: str?
   engine_litres: float(0.8,8)
   publish_seconds: int(1,30)
+  upload: list(none|google_drive|github)
+  drive_url: str?
+  drive_key: password?
+  github_repo: str?
+  github_token: password?
+  github_folder: str?

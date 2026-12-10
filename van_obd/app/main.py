@@ -14,6 +14,7 @@ from elm import BleLink, SerialLink, SimLink, LinkError
 from obd import Engine
 from ha import HA, ha_values
 from trips import Trips
+from uploader import Uploader
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s', datefmt='%H:%M:%S')
 log = logging.getLogger('van_obd')
@@ -47,7 +48,8 @@ def mqtt_settings():
 
 class App:
     def __init__(self):
-        self.opts = {'connection': 'ble', 'adapter': '', 'serial_port': '/dev/ttyUSB0', 'engine_litres': 2.0, 'publish_seconds': 2}
+        self.opts = {'connection': 'ble', 'adapter': '', 'serial_port': '/dev/ttyUSB0', 'engine_litres': 2.0, 'publish_seconds': 2,
+                     'upload': 'none'}
         self.opts.update(load(os.path.join(DATA, 'options.json'), {}))
         if os.environ.get('VAN_CONNECTION'):
             self.opts['connection'] = os.environ['VAN_CONNECTION']
@@ -61,6 +63,7 @@ class App:
         self.codes_wanted = False
         self.last_seen = 0
         self.loop = None
+        self.uploader = Uploader(self.opts, SHARE, DATA, self.say)
         self.ha = HA(mqtt_settings(), self._ts(self.set_record), self._ts(self.set_auto), self._ts(self.ask_codes))
         self.ha.pub('auto_record/state', 'ON' if self.settings['auto_record'] else 'OFF')
         self.ha.pub('record/state', 'OFF')
@@ -119,6 +122,7 @@ class App:
         if summary:
             self.say(f"Trip saved: {summary['headline']}")
             self.ha.pub('last_trip', summary)
+            self.uploader.add(summary)
             self.broadcast({'type': 'trips', 'list': self.trips.list()[:50]})
         else:
             self.say('Recording stopped (too short to keep).')
@@ -133,7 +137,8 @@ class App:
         e = self.engine
         return {'type': 'status', 'connected': self.connected, 'recording': bool(self.trips.cur), 'trip': self.trips.live(),
                 'auto': self.settings['auto_record'], 'vin': e.vin if e else '', 'ready': e.ready if e else None,
-                'connection': self.opts['connection'], 'litres': self.opts['engine_litres']}
+                'connection': self.opts['connection'], 'litres': self.opts['engine_litres'],
+                'upload': self.uploader.mode, 'upload_waiting': len(self.uploader.queue)}
 
     def broadcast(self, msg):
         if not self.clients:
@@ -142,6 +147,27 @@ class App:
         for ws in list(self.clients):
             if not ws.closed:
                 self.loop.create_task(ws.send_str(data))
+
+    async def run_uploads(self):
+        where = {'google_drive': 'Google Drive', 'github': 'GitHub'}.get(self.uploader.mode)
+        if where:
+            self.say(f'Finished trips are sent to {where}' + (f' ({len(self.uploader.queue)} waiting).' if self.uploader.queue else '.'))
+        while self.uploader.on:
+            try:
+                sent = await self.loop.run_in_executor(None, self.uploader.step)
+            except Exception as e:
+                self.say(f'Trip upload problem: {e}')
+                sent = []
+            for item in sent:
+                self.say(f"Trip sent to {where}: {item['file']}")
+                self.trips.mark(item['file'], uploaded=item['uploaded'])
+                latest = self.trips.list()[:1]
+                if latest and latest[0]['file'] == item['file']:
+                    self.ha.pub('last_trip', latest[0])
+            if sent:
+                self.broadcast({'type': 'trips', 'list': self.trips.list()[:50]})
+                self.broadcast(self.status())
+            await asyncio.sleep(20)
 
     # ----- the adapter loop: connect, poll, retry forever -----
     def make_link(self):
@@ -272,6 +298,7 @@ class App:
         await runner.setup()
         await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('VAN_PORT', 8099))).start()
         self.say(f"Van OBD started ({self.opts['connection']} connection). Trips are saved in {SHARE}.")
+        self.loop.create_task(self.run_uploads())
         await self.run_adapter()
 
 

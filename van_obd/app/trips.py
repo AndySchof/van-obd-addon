@@ -23,6 +23,14 @@ class Trips:
         except Exception:
             return []
 
+    def mark(self, file, **fields):
+        trips = self.list()
+        for t in trips:
+            if t.get('file') == file:
+                t.update(fields)
+        with open(self.index_file, 'w') as f:
+            json.dump(trips, f, indent=1)
+
     def start(self, vin=''):
         now = datetime.now()
         name = f"van-trip-{(vin[-6:] + '-') if vin else ''}{now:%Y-%m-%d-%H%M}.csv"
