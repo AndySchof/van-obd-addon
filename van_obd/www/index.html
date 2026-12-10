@@ -1,0 +1,941 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Van Live Data</title>
+<style>
+:root {
+	--bg: #0f1418; --panel: #182026; --panel2: #1f2930; --line: #2c3942; --text: #e8eef2; --muted: #8fa1ad;
+	--accent: #f2b75b; --blue: #6cb6ff; --good: #5fd38d; --warn: #f2b75b; --bad: #ff6b6b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+h1 { font-size: 18px; margin: 0 12px 0 0; letter-spacing: .02em; }
+.pill { padding: 4px 10px; border-radius: 99px; background: var(--panel2); color: var(--muted); font-size: 13px; }
+.pill.on { background: #1d3a2a; color: var(--good); } .pill.rec { background: #43201f; color: var(--bad); }
+.spacer { flex: 1; }
+button { font: inherit; border: 1px solid var(--line); background: var(--panel2); color: var(--text); padding: 7px 12px; border-radius: 8px; cursor: pointer; }
+button:hover { border-color: var(--muted); } button:disabled { opacity: .4; cursor: default; }
+button.rec { background: #43201f; color: var(--bad); border-color: var(--bad); }
+select { font: inherit; border: 1px solid var(--line); background: var(--panel2); color: var(--text); padding: 7px 8px; border-radius: 8px; }
+button.primary { background: var(--accent); color: #1b1b1b; border-color: var(--accent); font-weight: 600; }
+main { padding: 16px; display: grid; gap: 16px; max-width: 1400px; margin: 0 auto; }
+.gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+.card h2 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+.gauge canvas { width: 100%; height: 230px; display: block; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 12px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.tile .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.tile .v { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.tile .u { font-size: 14px; color: var(--muted); margin-left: 4px; font-weight: 400; }
+.tile.na { opacity: .35; } .tile.warn .v { color: var(--warn); } .tile.bad .v { color: var(--bad); }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+.charts canvas { width: 100%; height: 200px; display: block; }
+.legend { font-size: 12px; color: var(--muted); display: flex; gap: 14px; margin-bottom: 4px; }
+.legend i { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 5px; }
+.codes ul { margin: 6px 0 0; padding: 0; list-style: none; }
+.codes li { padding: 6px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.codes code { color: var(--accent); font-size: 16px; margin-right: 10px; }
+#log { font: 12px/1.5 ui-monospace, Menlo, monospace; color: var(--muted); max-height: 140px; overflow: auto; white-space: pre-wrap; }
+.help { color: var(--muted); font-size: 13px; }
+.egr { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 2fr); gap: 16px; align-items: start; }
+.egr canvas { width: 100%; height: 220px; display: block; }
+.checks { margin: 0; padding: 0; list-style: none; }
+.checks li { padding: 8px 0 8px 26px; border-top: 1px solid var(--line); position: relative; }
+.checks li:first-child { border-top: 0; }
+.checks li::before { content: '•'; position: absolute; left: 6px; color: var(--muted); font-size: 18px; line-height: 1.1; }
+.checks li.good::before { content: '✓'; color: var(--good); font-size: 15px; }
+.checks li.warn::before { content: '!'; color: var(--warn); font-weight: 700; font-size: 16px; left: 9px; }
+.checks li.bad::before { content: '✕'; color: var(--bad); font-size: 15px; }
+.checks b { font-weight: 600; }
+.checks .sub { display: block; color: var(--muted); font-size: 13px; }
+.mini { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; margin-top: 8px; }
+.trip { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 10px 0; border-top: 1px solid var(--line); align-items: center; }
+.trip .t { font-weight: 600; } .trip .d { color: var(--muted); font-size: 13px; grid-column: 1; }
+.trip .a { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 8px; }
+.trip a { color: var(--blue); align-self: center; font-size: 14px; }
+body.hub .nohub, body.hub #rate { display: none; } body.hub:not(.replaying) #btnStop { display: none; }
+.hubonly { display: none; } body.hub .hubonly { display: block; }
+.mini input { width: 64px; font: inherit; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+@media (max-width: 800px) { .egr { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .charts { grid-template-columns: 1fr; } .tile .v { font-size: 24px; } }
+</style>
+</head>
+<body>
+<header>
+	<h1>Van Live Data</h1>
+	<span id="status" class="pill">Not connected</span>
+	<span id="rate" class="pill">–</span>
+	<span class="spacer"></span>
+	<button id="btnConnect" class="primary nohub">Connect adapter</button>
+	<button id="btnDemo" class="nohub">Demo</button>
+	<button id="btnStop" disabled>Stop</button>
+	<button id="btnRec" disabled>● Record</button>
+	<button id="btnSave" class="nohub" disabled>Save CSV</button>
+	<button id="btnCodes" disabled>Fault codes</button>
+	<button id="btnReplay" title="Play back a saved CSV through the gauges">Replay CSV</button>
+	<select id="replaySpeed" title="Replay speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
+	<button id="btnVideo" title="Record this screen as a video">🎥 Record video</button>
+	<input type="file" id="fileReplay" accept=".csv,text/csv" hidden>
+</header>
+<main>
+	<section class="gauges">
+		<div class="card gauge"><h2>Turbo boost (bar)</h2><canvas id="gBoost"></canvas></div>
+		<div class="card gauge"><h2>Engine speed (rpm)</h2><canvas id="gRpm"></canvas></div>
+	</section>
+	<section class="tiles" id="tiles"></section>
+	<section class="charts">
+		<div class="card"><h2>Boost – last 60 s</h2><div class="legend"><span><i style="background:var(--accent)"></i>Actual</span><span><i style="background:var(--blue)"></i>Target</span></div><canvas id="cBoost"></canvas></div>
+		<div class="card"><h2>Engine speed and load – last 60 s</h2><div class="legend"><span><i style="background:var(--good)"></i>rpm</span><span><i style="background:var(--muted)"></i>Load %</span></div><canvas id="cRpm"></canvas></div>
+	</section>
+	<section class="card" id="egrCard" hidden>
+		<h2>EGR health</h2>
+		<div class="egr">
+			<div>
+				<div class="legend"><span><i style="background:var(--blue)"></i>Valve asked</span><span><i style="background:var(--accent)"></i>Valve actual</span><span><i style="background:var(--good)"></i>Exhaust gas in intake (estimate)</span></div>
+				<canvas id="cEgr"></canvas>
+				<div class="mini">Engine size <input id="engineL" type="number" min="0.8" max="8" step="0.1" value="2.0"> litres <span>(used to estimate gas flow)</span></div>
+			</div>
+			<ul class="checks" id="egrChecks"></ul>
+		</div>
+		<p class="help">For a good check: warm the engine fully (coolant above 80 °C), then drive 5–10 minutes at a light, steady throttle (30–50 mph) – that’s when the engine uses EGR most. Then stop and idle for a minute. Exhaust gas in intake is worked out from air flow, boost and intake temperature, so treat it as a guide.</p>
+	</section>
+	<section class="card" id="tripsCard" hidden>
+		<h2>Trips</h2>
+		<label class="mini" style="margin:0 0 6px"><input type="checkbox" id="autoRec" style="width:auto"> Record every drive automatically</label>
+		<div id="tripList"><p class="help">No trips yet. Press <b>● Record</b>, or turn on automatic recording.</p></div>
+	</section>
+	<section class="card codes" id="codesCard" hidden><h2>Fault codes</h2><div id="codes"></div></section>
+	<section class="card"><h2>Connection log</h2><div id="log"></div>
+		<p class="help hubonly">This page comes from the van’s Pi. It reads the van whenever the engine’s running. <b>● Record</b> saves a trip on the Pi (it carries on if you close this page), and finished trips appear under <b>Trips</b> to replay or download. The same readings are in Home Assistant as “Van OBD” sensors.</p>
+		<p class="help nohub">Use Chrome or Edge (Safari can’t talk to USB adapters). Plug the adapter into the van, turn the ignition on, then press <b>Connect adapter</b> and pick it from the list. Don’t watch this while driving – press <b>Record</b> and look at the file afterwards.</p>
+		<p class="help" id="videoHelp"><b>Video:</b> press <b>🎥 Record video</b>, choose this tab, and the gauges and charts are saved as a video when you stop. Easiest after a drive: <b>Replay CSV</b> plays a saved log back through the gauges (at 1× to 8×), and you can video that.</p></section>
+</main>
+<script>
+'use strict';
+// ---------- Standard OBD-II mode 01 readings (SAE J1979). Each decoder gets the data bytes after "41 XX". ----------
+const u16 = (a, b) => a * 256 + b;
+const s16 = (a, b) => { const v = u16(a, b); return v > 32767 ? v - 65536 : v; };
+const PID = {
+	'0C': { n: 2, f: d => ({ rpm: u16(d[0], d[1]) / 4 }) },
+	'0D': { n: 1, f: d => ({ speed: d[0] }) },
+	'04': { n: 1, f: d => ({ load: d[0] * 100 / 255 }) },
+	'0B': { n: 1, f: d => ({ map: d[0] }) },                              // kPa absolute (tops out at 255)
+	'87': { n: 5, f: d => (d[0] & 1 ? { map: u16(d[1], d[2]) / 32 } : {}) }, // kPa absolute, extended range
+	'70': { n: 9, f: d => Object.assign({},                                 // turbo boost control, kPa absolute
+		d[0] & 1 ? { boostCmd: u16(d[1], d[2]) / 32 } : {},
+		d[0] & 2 ? { boostAct: u16(d[3], d[4]) / 32 } : {}) },
+	'33': { n: 1, f: d => ({ baro: d[0] }) },
+	'05': { n: 1, f: d => ({ coolant: d[0] - 40 }) },
+	'0F': { n: 1, f: d => ({ iat: d[0] - 40 }) },
+	'5C': { n: 1, f: d => ({ oil: d[0] - 40 }) },
+	'46': { n: 1, f: d => ({ ambient: d[0] - 40 }) },
+	'10': { n: 2, f: d => ({ maf: u16(d[0], d[1]) / 100 }) },
+	'23': { n: 2, f: d => ({ rail: u16(d[0], d[1]) * 10 / 100 }) },       // bar
+	'2C': { n: 1, f: d => ({ egrCmd: d[0] * 100 / 255 }) },
+	'2D': { n: 1, f: d => ({ egrErr: (d[0] - 128) * 100 / 128 }) },
+	'42': { n: 2, f: d => ({ volts: u16(d[0], d[1]) / 1000 }) },
+	'2F': { n: 1, f: d => ({ fuel: d[0] * 100 / 255 }) },
+	'7A': { n: 7, f: d => (d[0] & 1 ? { dpfDp: s16(d[1], d[2]) / 100 } : {}) },        // kPa
+	'7C': { n: 5, f: d => Object.assign({},
+		d[0] & 1 ? { dpfIn: u16(d[1], d[2]) / 10 - 40 } : {},
+		d[0] & 2 ? { dpfOut: u16(d[3], d[4]) / 10 - 40 } : {}) },
+	// EGR in more detail (newer vans): asked-for and actual valve position, EGR gas temperature, intake throttle.
+	'69': { n: 3, f: d => Object.assign({},
+		d[0] & 1 ? { egrCmd: d[1] * 100 / 255 } : {},
+		d[0] & 2 ? { egrActRaw: d[2] * 100 / 255 } : {}) },
+	'6B': { n: 2, f: d => (d[0] & 1 ? { egrTemp: d[1] - 40 } : {}) },
+	'6A': { n: 3, f: d => (d[0] & 2 ? { throttle: d[2] * 100 / 255 } : d[0] & 1 ? { throttle: d[1] * 100 / 255 } : {}) },
+	'66': { n: 3, f: d => (d[0] & 1 ? { maf: u16(d[1], d[2]) / 32 } : {}) },        // air flow, newer style
+	// Torque, fuel use, gearbox, mileage, AdBlue and DPF regeneration (mostly 2019-on vans).
+	'61': { n: 1, f: d => ({ torqueDemand: d[0] - 125 }) },                     // % of reference torque
+	'62': { n: 1, f: d => ({ torquePct: d[0] - 125 }) },
+	'63': { n: 2, f: d => ({ torqueRef: u16(d[0], d[1]) }) },                   // Nm
+	'5E': { n: 2, f: d => ({ fuelRate: u16(d[0], d[1]) / 20 }) },               // litres per hour
+	'A4': { n: 2, f: d => (d[0] & 3 ? { gear: d[1] >> 4 } : {}) },
+	'A6': { n: 4, f: d => ({ odo: (d[0] * 16777216 + d[1] * 65536 + d[2] * 256 + d[3]) / 10 }) }, // km
+	'85': { n: 6, f: d => ({ adblue: d[5] * 100 / 255 }) },
+	'8B': { n: 3, f: d => Object.assign({}, d[0] & 1 ? { regen: d[1] & 1 } : {}, d[0] & 0x10 ? { regenPct: d[2] * 100 / 255 } : {}) },
+};
+// Read every cycle (only the supported ones). EGR and air flow are here so the EGR check sees quick changes.
+const FAST = ['0C', '70', '87', '0B', '0D', '04', '69', '2C', '2D', '10', '66'];
+
+// ---------- Tiles ----------
+const TILES = [
+	['speed', 'Speed', 'mph', v => (v * 0.621371).toFixed(0)],
+	['load', 'Engine load', '%', v => v.toFixed(0)],
+	['coolant', 'Coolant', '°C', v => v.toFixed(0), v => v >= 108 ? 'bad' : v >= 102 ? 'warn' : ''],
+	['oil', 'Oil temp', '°C', v => v.toFixed(0), v => v >= 125 ? 'bad' : ''],
+	['iat', 'Intake air', '°C', v => v.toFixed(0), v => v >= 60 ? 'warn' : ''],
+	['ambient', 'Outside air', '°C', v => v.toFixed(0)],
+	['maf', 'Air flow', 'g/s', v => v.toFixed(1)],
+	['rail', 'Fuel rail', 'bar', v => v.toFixed(0)],
+	['gear', 'Gear', '', v => v === 0 ? 'N' : String(v)],
+	['torque', 'Torque', 'Nm', v => v.toFixed(0)],
+	['power', 'Power', 'hp', v => v.toFixed(0)],
+	['fuelRate', 'Fuel use', 'L/h', v => v.toFixed(1)],
+	['mpg', 'Economy', 'mpg', v => v.toFixed(0)],
+	['egrCmd', 'EGR asked', '%', v => v.toFixed(0)],
+	['egrAct', 'EGR actual', '%', v => v.toFixed(0)],
+	['egrErr', 'EGR error', '%', v => v.toFixed(0), v => Math.abs(v) > 25 ? 'warn' : ''],
+	['egrTemp', 'EGR gas', '°C', v => v.toFixed(0)],
+	['throttle', 'Intake throttle', '%', v => v.toFixed(0)],
+	['adblue', 'AdBlue level', '%', v => v.toFixed(0), v => v < 10 ? 'bad' : v < 20 ? 'warn' : ''],
+	['regen', 'DPF regen', '', v => v ? 'Active' : 'No', v => v ? 'warn' : ''],
+	['regenPct', 'DPF regen due', '%', v => v.toFixed(0)],
+	['odo', 'Mileage', 'mi', v => Math.round(v * 0.621371).toLocaleString('en-GB')],
+	['dpfDp', 'DPF pressure', 'mbar', v => (v * 10).toFixed(0), v => v > 25 ? 'warn' : ''],
+	['dpfIn', 'DPF in', '°C', v => v.toFixed(0)],
+	['dpfOut', 'DPF out', '°C', v => v.toFixed(0)],
+	['volts', 'Battery', 'V', v => v.toFixed(1), (v, s) => v < 11.8 || (s.rpm > 500 && v < 13.0) ? 'warn' : ''],
+	['fuel', 'Fuel level', '%', v => v.toFixed(0)],
+	['baro', 'Air pressure', 'mbar', v => (v * 10).toFixed(0)],
+];
+const tilesEl = document.getElementById('tiles');
+for (const [k, label, unit] of TILES) {
+	tilesEl.insertAdjacentHTML('beforeend', `<div class="tile na" id="t-${k}"><div class="k">${label}</div><div class="v">–<span class="u">${unit}</span></div></div>`);
+}
+
+// ---------- Serial link to an ELM327-type adapter (vLinker, OBDLink…) ----------
+class SerialElm {
+	async open() {
+		this.port = await navigator.serial.requestPort();
+		await this.port.open({ baudRate: 115200 });
+		this.writer = this.port.writable.getWriter();
+		this.reader = this.port.readable.getReader();
+		this.buf = ''; this.waiting = null; this.dec = new TextDecoder();
+		this.pump();
+	}
+	async pump() {
+		try {
+			for (;;) {
+				const { value, done } = await this.reader.read();
+				if (done) break;
+				this.buf += this.dec.decode(value);
+				if (this.waiting && this.buf.includes('>')) {
+					const out = this.buf.slice(0, this.buf.indexOf('>')); this.buf = this.buf.slice(this.buf.indexOf('>') + 1);
+					const w = this.waiting; this.waiting = null; w(out);
+				}
+			}
+		} catch (e) { log('Adapter read stopped: ' + e.message); }
+	}
+	async send(cmd, ms = 3000) {
+		// After a timeout the late answer can still arrive; let it land and throw it away so replies don't get out of step.
+		if (this.late) { await new Promise(r => setTimeout(r, 250)); this.late = false; }
+		this.buf = '';
+		return new Promise(async res => {
+			const t = setTimeout(() => { this.waiting = null; this.late = true; res('TIMEOUT'); }, ms);
+			this.waiting = s => { clearTimeout(t); res(s); };
+			await this.writer.write(new TextEncoder().encode(cmd + '\r'));
+		});
+	}
+	async close() {
+		try { this.reader.cancel(); this.reader.releaseLock(); this.writer.releaseLock(); await this.port.close(); } catch (e) {}
+	}
+}
+
+// ---------- A simulated adapter + van for Demo mode (answers exactly like a real ELM327) ----------
+class SimElm {
+	async open() { this.t0 = performance.now(); this.egr = 0; }
+	state() {
+		const t = (performance.now() - this.t0) / 1000;
+		const cyc = t % 40, pull = cyc > 22 && cyc < 30;               // cruise, then a full-throttle pull
+		const rpm = pull ? 1600 + (cyc - 22) * 330 : 1700 + 250 * Math.sin(t / 3) + (cyc < 4 ? -900 + cyc * 225 : 0);
+		const load = pull ? 92 : 35 + 15 * Math.sin(t / 2.3);
+		const target = 101 + (pull ? 175 : 40 + load * 0.6);           // kPa absolute
+		this.act = (this.act ?? 101) + (target - (this.act ?? 101)) * 0.25;
+		const egrCmd = load < 50 ? 30 : 0;                              // light load: EGR open; hard: shut
+		this.egr += (egrCmd - this.egr) * 0.3;                          // the valve takes a moment to move
+		const iat = 32, air = rpm / 120 * 0.002 * this.act * 1000 / (287 * (iat + 273)) * 1000; // g/s the engine could breathe
+		const maf = air * 0.92 * (1 - this.egr * 0.009);                // exhaust gas takes the place of fresh air
+		const speed = Math.min(110, 35 + t * 0.4 + (pull ? (cyc - 22) * 4 : 0));
+		const gear = speed < 20 ? 2 : speed < 40 ? 3 : speed < 60 ? 4 : speed < 80 ? 5 : 6;
+		return { t, rpm, load, target, act: this.act, speed, egrCmd, egrAct: this.egr, maf, iat, gear };
+	}
+	async send(cmd) {
+		await new Promise(r => setTimeout(r, 18));
+		if (cmd.startsWith('AT')) {
+			if (cmd === 'ATH1' || cmd === 'ATH0') this.hdr = cmd === 'ATH1';
+			if (cmd.startsWith('ATSH')) this.only = cmd.slice(4);        // physical addressing: only that unit answers
+			if (cmd === 'ATZ') { this.hdr = false; this.only = null; }
+			return cmd === 'ATRV' ? '14.2V' : cmd === 'ATDPN' ? 'A6' : cmd === 'ATZ' ? 'ELM327 v1.5 (demo)' : 'OK';
+		}
+		const one = (ecu, bytes) => {                                    // format one unit's answer like a real adapter
+			const b = bytes.map(x => x.toString(16).padStart(2, '0').toUpperCase());
+			if (!this.hdr) return b.join(' ');
+			if (b.length <= 7) return `${ecu} 0${b.length} ${b.join(' ')}`;
+			const out = [`${ecu} 10 ${b.length.toString(16).padStart(2, '0').toUpperCase()} ${b.slice(0, 6).join(' ')}`];
+			for (let i = 6, n = 1; i < b.length; i += 7, n++) out.push(`${ecu} 2${(n % 16).toString(16).toUpperCase()} ${b.slice(i, i + 7).join(' ')}`);
+			return out.join('\r');
+		};
+		// The engine unit (7E8) and a gearbox unit (7E9). The gearbox also answers engine-speed and pressure
+		// requests with useless zeros, like the real van's second unit did before engine-only addressing.
+		const replies = [];
+		if (!this.only || this.only === '7E0') { const m = this.answer(cmd); if (m !== 'NO DATA') replies.push(['7E8', hexBytes(m)]); }
+		if (!this.only || this.only === '7E1') {
+			const g = this.gearbox(cmd);
+			if (g) { if (replies.length && Math.random() < 0.15) replies.unshift(['7E9', g]); else replies.push(['7E9', g]); }
+		}
+		if (!replies.length) return 'NO DATA';
+		const list = cmd.length === 5 ? replies.slice(0, 1) : replies;   // trailing "1": stop after the first answer
+		return list.map(([e, b]) => one(e, b)).join('\r');
+	}
+	gearbox(cmd) {
+		if (!cmd.startsWith('01')) return null;
+		const pid = cmd.slice(2, 4);
+		if (pid === '00') return [0x41, 0x00, 0x00, 0x30, 0x00, 0x01];   // claims 0B and 0C, and "more follow"
+		if (['20', '40', '60', '80'].includes(pid)) return [0x41, parseInt(pid, 16), 0, 0, 0, 1];
+		if (pid === 'A0') return [0x41, 0xA0, 0x10, 0, 0, 0];             // A4: gear
+		if (pid === 'A4') return [0x41, 0xA4, 0x02, this.state().gear << 4, 0, 0];
+		if (pid === '0C') return [0x41, 0x0C, 0, 0];
+		if (pid === '0B') return [0x41, 0x0B, 10];
+		return null;
+	}
+	answer(cmd) {
+		if (cmd === '03') return '43 02 04 01 24 63';                  // P0401 (EGR flow) and P2463 (DPF soot) as examples
+		if (cmd === '07') return '47 01 04 02';                        // pending: P0402 (EGR flow excessive)
+		if (cmd === '0A') return '4A 00';
+		if (cmd === '04') return '44';
+		if (cmd === '0902') return '49 02 01 ' + [...'VF1FL000069123456'].map(c => c.charCodeAt(0).toString(16).toUpperCase()).join(' ');
+		const pid = cmd.slice(2, 4), s = this.state(), h = n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0').toUpperCase();
+		const w = n => h(Math.floor(n / 256)) + ' ' + h(n % 256);
+		if (['00', '20', '40', '60', '80', 'A0'].includes(pid)) { // supported-PID bitmap: our PIDs, plus "more follow" bit
+			const base = parseInt(pid, 16), bits = [0, 0, 0, 0];
+			for (const k of Object.keys(PID).concat('01')) {
+				if (k === 'A4' || k === '66') continue;                    // gear comes from the gearbox unit
+				const n = parseInt(k, 16) - base - 1; if (n >= 0 && n < 32) bits[n >> 3] |= 0x80 >> (n & 7);
+			}
+			if (base < 0xA0) bits[3] |= 1;
+			return `41 ${pid} ` + bits.map(h).join(' ');
+		}
+		const odo = 48213.4 + s.t * s.speed / 3600;
+		const r = {
+			'01': '00 0F EB 40',                                           // diesel; EGR, boost etc. done, DPF not yet
+			'0C': w(Math.round(s.rpm * 4)), '0D': h(s.speed), '04': h(s.load * 2.55), '0B': h(Math.min(255, s.act)), '33': h(101),
+			'05': h(88 + 40), '0F': h(s.iat + 40), '5C': h(95 + 40), '46': h(9 + 40), '10': w(Math.round(s.maf * 100)),
+			'23': w(Math.round((350 + s.load * 11) * 10)), '2C': h(s.egrCmd * 2.55), '2D': h(128 + (s.egrAct - s.egrCmd) / Math.max(s.egrCmd, 1) * 128), '42': w(14150),
+			'2F': h(60 * 2.55), '70': '03 ' + w(Math.round(s.target * 32)) + ' ' + w(Math.round(s.act * 32)) + ' 00 00 00 00',
+			'87': '01 ' + w(Math.round(s.act * 32)) + ' 00 00', '7A': '01 ' + w(Math.round((6 + s.load * 0.12) * 100)) + ' 00 00 00 00',
+			'7C': '03 ' + w(Math.round((280 + s.load * 3 + 40) * 10)) + ' ' + w(Math.round((250 + s.load * 2.5 + 40) * 10)),
+			'69': '03 ' + h(s.egrCmd * 2.55) + ' ' + h(s.egrAct * 2.55) + ' 00 00 00 00',
+			'6B': '01 ' + h(140 + s.egrAct * 3 + 40) + ' 00 00 00',
+			'6A': '03 ' + h((s.load < 50 ? 70 : 100) * 2.55) + ' ' + h((s.load < 50 ? 68 : 99) * 2.55) + ' 00 00',
+			'61': h(s.load * 0.95 + 125), '62': h(s.load * 0.9 + 125), '63': w(340),
+			'5E': w(Math.round((1 + s.load * 0.18) * 20)),
+			'A6': [24, 16, 8, 0].map(sh => h(Math.floor(odo * 10 / 2 ** sh) % 256)).join(' '),
+			'85': '20 00 00 00 00 ' + h(46 * 2.55) + ' 00 00 00 00',
+			'8B': '11 00 ' + h(38 * 2.55) + ' 00 00 00 00',
+		}[pid];
+		return r ? `41 ${pid} ${r}` : 'NO DATA';
+	}
+	async close() {}
+}
+
+// ---------- Engine: init, find supported readings, poll ----------
+let link = null, running = false, supported = new Set(), state = {}, isCan = true;
+let recording = false, rows = [];
+const hist = []; // {t, boost, target, rpm, load}
+const logEl = document.getElementById('log');
+function log(s) { logEl.textContent += new Date().toLocaleTimeString() + '  ' + s + '\n'; logEl.scrollTop = 1e9; }
+const hexBytes = s => (s.replace(/[^0-9A-Fa-f]/g, '').match(/../g) || []).map(x => parseInt(x, 16));
+
+// On CAN vans the adapter shows who answered (headers on), and we only believe the engine unit.
+let useHdr = false, hdrLen = 3, ecu = null, sfx = '1';
+/** Answers from each unit, with multi-line (ISO-TP) answers joined up: [{ h: '7E8', b: [0x41, 0x0C, …] }] */
+function canMessages(raw) {
+	const m = new Map();
+	for (const line of raw.split(/[\r\n]+/)) {
+		const s = line.replace(/\s/g, '').toUpperCase();
+		if (!/^[0-9A-F]+$/.test(s) || s.length < hdrLen + 4) continue;
+		const h = s.slice(0, hdrLen), b = hexBytes(s.slice(hdrLen)), kind = b[0] >> 4;
+		if (kind === 0) m.set(h, { len: b[0] & 15, d: b.slice(1) });
+		else if (kind === 1) m.set(h, { len: ((b[0] & 15) << 8) | b[1], d: b.slice(2) });
+		else if (kind === 2 && m.has(h)) m.get(h).d.push(...b.slice(1));
+	}
+	return [...m].map(([h, x]) => ({ h, b: x.d.slice(0, x.len) }));
+}
+
+/** Data bytes for a mode 01 PID from a raw reply (the engine unit's answer when we know who that is). */
+function parse01(raw, pid, from = ecu) {
+	if (useHdr) {
+		const want = parseInt(pid, 16);
+		const ms = canMessages(raw).filter(m => m.b[0] === 0x41 && m.b[1] === want);
+		const m = from ? ms.find(x => x.h === from) : ms[0];
+		return m ? m.b.slice(2) : null;
+	}
+	for (const line of raw.split(/[\r\n]+/)) {
+		const b = hexBytes(line.replace(/^\s*[0-9A-F]:\s*/i, ''));
+		const i = b.findIndex((x, j) => x === 0x41 && b[j + 1] === parseInt(pid, 16));
+		if (i >= 0) return b.slice(i + 2);
+	}
+	return null;
+}
+
+// Request address for a unit's answer address (11-bit: 7E8 → 7E0; 29-bit: 18DAF110 → DA10F1).
+const reqId = h => hdrLen === 3 ? (parseInt(h, 16) - 8).toString(16).toUpperCase() : 'DA' + h.slice(6) + 'F1';
+const BASES = ['00', '20', '40', '60', '80', 'A0', 'C0'];
+let extras = [], vin = '', ready = null;
+
+/** Which PIDs each unit offers: Map(unit → Set). 0100, 0120… are bitmaps; the last bit says "more follow". */
+async function discover() {
+	const by = new Map();
+	for (const base of BASES) {
+		const raw = await link.send('01' + base, base === '00' ? 10000 : 3000);
+		const answers = useHdr
+			? canMessages(raw).filter(m => m.b[0] === 0x41 && m.b[1] === parseInt(base, 16)).map(m => [m.h, m.b.slice(2)])
+			: (d => (d ? [['', d]] : []))(parse01(raw, base));
+		let more = false;
+		for (const [h, d] of answers) {
+			if (!by.has(h)) by.set(h, new Set());
+			for (let i = 0; i < 32; i++) if (d[i >> 3] & (0x80 >> (i & 7))) by.get(h).add((parseInt(base, 16) + i + 1).toString(16).toUpperCase().padStart(2, '0'));
+			if (d[3] & 1) more = true;
+		}
+		if (!more) break;
+	}
+	return by;
+}
+
+async function start(kind) {
+	link = kind === 'demo' ? new SimElm() : new SerialElm();
+	try { await link.open(); } catch (e) { log('Could not open the adapter: ' + e.message); link = null; return; }
+	setStatus(kind === 'demo' ? 'Demo van' : 'Connecting…', kind === 'demo');
+	useHdr = false; ecu = null; sfx = '1'; extras = []; vin = ''; ready = null;
+	for (const c of ['ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1', 'ATSP0']) {
+		const r = await link.send(c, c === 'ATZ' ? 4000 : 2000);
+		if (c === 'ATZ') log('Adapter: ' + r.replace(/\s+/g, ' ').trim());
+	}
+	// The first request makes the adapter find the van's protocol.
+	if (!parse01(await link.send('0100', 10000), '00')) { log('The van didn’t answer. Is the ignition on?'); stop(); return; }
+	const proto = (await link.send('ATDPN')).trim();
+	isCan = /[6-9A-C]$/i.test(proto);
+	if (isCan) { hdrLen = /[79]$/i.test(proto) ? 8 : 3; await link.send('ATH1'); useHdr = true; }
+	const by = await discover();
+	if (useHdr) {
+		// Several units can answer; find the engine and talk to it alone.
+		const units = [...by.keys()];
+		const eng = units.find(h => h === '7E8' || h === '18DAF110') || units.sort((a, b) => by.get(b).size - by.get(a).size)[0];
+		if (eng) {
+			ecu = eng;
+			if (hdrLen === 8) await link.send('ATCP18');
+			const r = await link.send('ATSH' + reqId(ecu));
+			sfx = /OK/.test(r) ? '1' : '';   // addressed to the engine alone, so we can stop after its answer
+			supported = by.get(ecu);
+			// Readings only another unit has (on an automatic, usually the gear from the gearbox unit).
+			for (const [h, set] of by) if (h !== ecu) for (const p of set) if (PID[p] && !supported.has(p) && !extras.some(x => x.p === p)) extras.push({ h, p });
+			log(`Units answering: ${units.map(h => `${h}${h === ecu ? ' (engine)' : ''} – ${by.get(h).size} readings`).join(', ')}. Reading the engine on its own.`);
+			if (extras.length) log('Also reading from other units: ' + extras.map(x => `${x.p} from ${x.h}`).join(', ') + '.');
+		} else { useHdr = false; await link.send('ATH0'); supported = new Set(); }
+	} else supported = by.get('') || new Set();
+	const mine = Object.keys(PID).filter(p => supported.has(p));
+	log(`Connected (protocol ${proto}). The engine offers ${supported.size} standard readings; this dashboard uses ${mine.length}: ${mine.join(' ')}`);
+	if (!supported.has('70') && !supported.has('87') && supported.has('0B')) log('Boost comes from the manifold pressure reading (PID 0B), which tops out at about 1.5 bar boost.');
+	if (useHdr) {
+		const m = canMessages(await link.send('0902', 3000)).find(x => x.h === ecu && x.b[0] === 0x49);
+		vin = m ? String.fromCharCode(...m.b.slice(3).filter(c => c > 32 && c < 127)) : '';
+		if (vin) log('VIN: ' + vin);
+	}
+	if (supported.has('01')) { ready = readiness(parse01(await link.send('0101' + sfx, 2000), '01')); if (ready) log(ready.summary); }
+	setStatus(kind === 'demo' ? 'Demo van' : 'Live', true);
+	['btnStop', 'btnRec', 'btnCodes'].forEach(id => byId(id).disabled = false);
+	['btnConnect', 'btnDemo', 'btnReplay'].forEach(id => byId(id).disabled = true);
+	running = true;
+	resetAnalysis();
+	if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => wake = w).catch(() => {});
+	poll(mine);
+}
+
+/** Emissions self-tests ("readiness monitors") from PID 01 – shows whether the EGR, DPF and other checks have passed since codes were last cleared. */
+function readiness(d) {
+	if (!d || d.length < 4) return null;
+	const diesel = !!(d[1] & 8);
+	const names = diesel
+		? { 0: 'Catalyst', 1: 'NOx / AdBlue system', 3: 'Boost pressure', 5: 'Exhaust gas sensor', 6: 'DPF', 7: 'EGR' }
+		: { 0: 'Catalyst', 1: 'Heated catalyst', 2: 'Evaporative system', 3: 'Secondary air', 5: 'Oxygen sensor', 6: 'Oxygen sensor heater', 7: 'EGR / variable valve timing' };
+	const tests = [];
+	[['Misfire', 0], ['Fuel system', 1], ['Components', 2]].forEach(([n, b]) => { if (d[1] & (1 << b)) tests.push({ name: n, done: !(d[1] & (16 << b)) }); });
+	for (const [b, n] of Object.entries(names)) if (d[2] & (1 << b)) tests.push({ name: n, done: !(d[3] & (1 << b)) });
+	const waiting = tests.filter(t => !t.done).map(t => t.name);
+	return { mil: !!(d[0] & 0x80), count: d[0] & 0x7f, tests,
+		summary: `Emissions self-tests: ${tests.length - waiting.length} of ${tests.length} complete${waiting.length ? ' – not yet run: ' + waiting.join(', ') : ''}.` };
+}
+
+async function poll(mine) {
+	// Pressure readings that a better one replaces are never read (on the Trafic, 0B gives nonsense next to 87).
+	// Same goes for the older air-flow reading (66 when 10 is there).
+	const better = p => (p === '0B' && (mine.includes('87') || mine.includes('70'))) || (p === '87' && mine.includes('70')) || (p === '66' && mine.includes('10'));
+	// With the newer EGR reading (69) the older asked/error pair can go in the slow round.
+	const fast = FAST.filter(p => mine.includes(p) && !better(p) && !(['2C', '2D'].includes(p) && mine.includes('69')));
+	const slow = mine.filter(p => !fast.includes(p) && !better(p) && p !== '01');
+	let si = 0, n = 0, tRate = performance.now(), lastV = 0;
+	if (!mine.includes('42')) slow.push('RV');
+	for (const x of extras) slow.push(x);   // e.g. the gear, from the gearbox unit
+	while (running) {
+		const batch = fast.concat(slow.length ? [slow[si++ % slow.length]] : []);
+		for (const p of batch) {
+			if (!running) return;
+			if (p === 'RV') { // adapter's own battery reading, every few seconds
+				if (performance.now() - lastV > 3000) { const v = parseFloat(await link.send('ATRV')); if (v) state.volts = v; lastV = performance.now(); }
+				continue;
+			}
+			if (typeof p === 'object') { // a reading from another unit: address it, ask, then go back to the engine
+				await link.send('ATSH' + reqId(p.h));
+				const d = parse01(await link.send('01' + p.p + '1', 1000), p.p, p.h);
+				await link.send('ATSH' + reqId(ecu));
+				if (d && d.length >= PID[p.p].n) accept(PID[p.p].f(d));
+				n++;
+				continue;
+			}
+			const d = parse01(await link.send('01' + p + sfx, 1000), p); // trailing "1": stop after the first answer (faster)
+			if (d && d.length >= PID[p].n) accept(PID[p].f(d));
+			n++;
+		}
+		derive();
+		draw();
+		if (performance.now() - tRate > 1000) { byId('rate').textContent = `${(n * 1000 / (performance.now() - tRate)).toFixed(0)} readings/s`; n = 0; tRate = performance.now(); }
+	}
+}
+
+// ---------- Sanity check: a reading that jumps somewhere impossible is only believed once three in a row agree ----------
+const ODD = {
+	rpm: { tol: 150, test: (v, s) => (v < 300 && (s.rpm > 600 || s.speed > 5)) || (s.rpm != null && Math.abs(v - s.rpm) > 2000) },
+	map: { tol: 8, test: (v, s) => v < 50 || (s.map != null && Math.abs(v - s.map) > 80) },
+	boostAct: { tol: 8, test: (v, s) => v < 50 || (s.boostAct != null && Math.abs(v - s.boostAct) > 80) },
+	speed: { tol: 5, test: (v, s) => s.speed != null && Math.abs(v - s.speed) > 40 },
+};
+const pending = {};
+let ignored = 0;
+function accept(vals) {
+	for (const [k, v] of Object.entries(vals)) {
+		const rule = ODD[k];
+		if (rule && v != null && rule.test(v, state)) {
+			const p = pending[k];
+			pending[k] = p && Math.abs(p.v - v) <= rule.tol ? { v, n: p.n + 1 } : { v, n: 1 };
+			if (pending[k].n < 3) { ignored++; continue; }
+		}
+		delete pending[k];
+		state[k] = v;
+	}
+}
+
+// Live, the clock is the real one; during a replay it's the time in the recording.
+let clock = () => performance.now() / 1000;
+
+// ---------- EGR health ----------
+// Exhaust gas in the intake is estimated from fresh air: the engine breathes a known volume each turn (engine size × rpm,
+// at the manifold's pressure and temperature). When the EGR valve is shut, nearly all of that is fresh air, which the air
+// flow meter measures. When it opens, exhaust gas takes up part of that space, so the fresh air drops by the same share.
+let engineL = 2.0;
+try { engineL = +localStorage.getItem('engineL') || 2.0; } catch (e) {}
+const egr = {};
+function resetAnalysis() {
+	Object.assign(egr, { shut: [], open: [], gaps: [], steps: [], step: null, lastCmd: null, steadyFrom: null, flowNow: null, ema: null,
+		cmdSeen: 0, t0: null, lastT: null, warmFor: 0, tempOpen: [], tempShut: [] });
+	Object.keys(pending).forEach(k => delete pending[k]);
+}
+resetAnalysis();
+/** Fresh-air filling: measured air flow ÷ what the engine could breathe at this rpm, pressure and temperature. */
+function fill(s) {
+	const map = s.boostAct ?? s.map;
+	if (!(s.rpm > 600) || !(map > 50) || !(s.maf > 0) || s.iat == null) return null;
+	const could = s.rpm / 120 * engineL / 1000 * map * 1000 / (287 * (s.iat + 273)) * 1000; // g/s
+	return s.maf / could;
+}
+const median = a => { if (!a.length) return null; const b = a.slice().sort((x, y) => x - y); return b[b.length >> 1]; };
+function egrUpdate(t) {
+	const s = state, cmd = s.egrCmd, act = s.egrAct;
+	if (egr.t0 == null) egr.t0 = t;
+	if (egr.lastT != null && s.coolant >= 75) egr.warmFor += t - egr.lastT;
+	egr.lastT = t;
+	if (cmd == null) return;
+	if (cmd >= 2) egr.cmdSeen++;
+	const f = fill(s), shut = cmd < 2 && (act == null || act < 3);
+	if (f != null && shut) { egr.shut.push(f); if (egr.shut.length > 600) egr.shut.shift(); }
+	const base = egr.shut.length >= 30 ? median(egr.shut) : null;
+	if (f != null && base) {
+		const rate = Math.max(0, Math.min(60, (1 - f / base) * 100));
+		egr.ema = egr.ema == null ? rate : egr.ema + (rate - egr.ema) * 0.3;
+		egr.flowNow = egr.ema;
+	} else egr.flowNow = null;
+	// Kept raw, so readings from before the baseline was learned (e.g. a cold start) still count.
+	if (f != null && cmd >= 15) { egr.open.push({ cmd, f }); if (egr.open.length > 3000) egr.open.shift(); }
+	if (s.egrTemp != null) (cmd >= 15 ? egr.tempOpen : shut ? egr.tempShut : []).push(s.egrTemp);
+	// How well the valve follows: the gap once the request has been steady for 2 s…
+	if (egr.lastCmd == null || Math.abs(cmd - egr.lastCmd) >= 2) egr.steadyFrom = t;
+	if (act != null && t - egr.steadyFrom >= 2) { egr.gaps.push(Math.abs(act - cmd)); if (egr.gaps.length > 2000) egr.gaps.shift(); }
+	// …and how quickly it gets there after a big change in request.
+	// (Only with the valve's own position reading – worked-out positions can't show the valve lagging.)
+	if (egr.lastCmd != null && Math.abs(cmd - egr.lastCmd) >= 10 && s.egrActRaw != null) egr.step = { t0: t, to: cmd };
+	if (egr.step && act != null) {
+		if (Math.abs(act - egr.step.to) < 5) { egr.steps.push(t - egr.step.t0); egr.step = null; }
+		else if (t - egr.step.t0 > 5) { egr.steps.push(Infinity); egr.step = null; }
+	}
+	egr.lastCmd = cmd;
+}
+/** Plain-English findings for the EGR panel: [class, headline, detail]. */
+function egrFindings() {
+	const out = [], s = state;
+	if (s.coolant != null && s.coolant < 70) out.push(['', 'Engine still warming up', `Coolant ${s.coolant.toFixed(0)} °C. The engine uses EGR differently when cold, so the checks below mean most once it’s above 80 °C.`]);
+	if (egr.gaps.length >= 15) {
+		const g = egr.gaps.reduce((a, b) => a + b, 0) / egr.gaps.length;
+		out.push(g <= 5 ? ['good', 'Valve follows the request', `Average gap ${g.toFixed(1)} points once the request is steady.`]
+			: g <= 10 ? ['warn', 'Valve a little off target', `Average gap ${g.toFixed(1)} points once steady. Worth watching – early sign of sticking or soot build-up.`]
+			: ['bad', 'Valve not reaching its target', `Average gap ${g.toFixed(1)} points once steady – typical of a sticking or sooted valve, or a position sensor fault.`]);
+	} else if (s.egrAct == null) out.push(['', 'Valve position not available', 'This vehicle doesn’t report the valve’s actual position over standard OBD.']);
+	const done = egr.steps.filter(x => isFinite(x)), slow = egr.steps.length - done.length;
+	if (egr.steps.length >= 3) {
+		const m = median(done);
+		out.push(slow > egr.steps.length * 0.3 ? ['bad', 'Valve slow to move', `${slow} of ${egr.steps.length} big changes took over 5 s to reach target.`]
+			: ['good', 'Valve moves quickly', `${egr.steps.length} big changes; typically on target in ${m != null ? m.toFixed(1) : '–'} s.`]);
+	}
+	if (egr.open.length >= 20 && egr.shut.length >= 30) {
+		const base = median(egr.shut);
+		const r = median(egr.open.map(o => Math.max(0, (1 - o.f / base) * 100))), c = median(egr.open.map(o => o.cmd));
+		out.push(r >= 5 ? ['good', 'Exhaust gas is getting through', `About ${r.toFixed(0)}% of what the engine breathes is exhaust gas when the valve is asked to open ~${c.toFixed(0)}%.`]
+			: c >= 20 ? ['bad', 'Valve opens but little gas flows', `Asked to open ~${c.toFixed(0)}% but only about ${r.toFixed(0)}% exhaust gas – typical of a blocked EGR cooler or passages (code P0401).`]
+			: ['', 'Only small EGR openings so far', 'Not enough to judge gas flow yet.']);
+	} else if (egr.shut.length < 30) out.push(['', 'Learning fresh-air baseline', 'Needs a little running with the EGR shut (harder acceleration usually does it).']);
+	else if (!egr.cmdSeen) out.push(['', 'EGR not used yet', egr.warmFor > 600 ? 'The engine hasn’t asked for EGR in over 10 minutes warm. It mostly uses it at light, steady throttle – try steady 30–50 mph.' : 'It mostly uses EGR at light, steady throttle once warm.']);
+	else out.push(['', 'Gathering EGR-open readings', 'Keep driving at light, steady throttle.']);
+	if (egr.tempOpen.length >= 10 && egr.tempShut.length >= 10) {
+		const o = median(egr.tempOpen), z = median(egr.tempShut);
+		out.push(['', 'EGR gas temperature', `${o.toFixed(0)} °C with the valve open, ${z.toFixed(0)} °C shut. A cooler that’s working keeps this well below exhaust temperature.`]);
+	}
+	if (ready) { const t = ready.tests.find(x => /EGR/.test(x.name)); if (t) out.push([t.done ? 'good' : '', t.done ? 'EGR self-test passed' : 'EGR self-test not run yet', t.done ? 'The engine’s own EGR check has completed since codes were last cleared.' : 'The engine hasn’t finished its own EGR check since codes were last cleared.']); }
+	return out;
+}
+
+/** Boost in bar above outside air pressure; target where the van reports it. */
+function derive() {
+	const baro = state.baro || 101.3;
+	const abs = state.boostAct ?? state.map;
+	state.boost = abs != null ? (abs - baro) / 100 : null;
+	state.target = state.boostCmd != null ? (state.boostCmd - baro) / 100 : null;
+	// Torque and power, where the engine reports torque as a % of its reference figure.
+	state.torque = state.torquePct != null && state.torqueRef ? Math.max(0, state.torquePct) / 100 * state.torqueRef : null;
+	state.power = state.torque != null && state.rpm != null ? state.torque * state.rpm / 7121 : null;
+	// Economy (UK mpg) while moving.
+	state.mpg = state.fuelRate > 0.2 && state.speed > 5 ? Math.min(99, state.speed / state.fuelRate * 2.825) : null;
+	// EGR valve actual position: reported directly on newer vans, otherwise worked out from asked-for and error.
+	state.egrAct = state.egrActRaw != null ? state.egrActRaw
+		: state.egrCmd != null && state.egrErr != null ? (state.egrCmd < 0.5 ? null : Math.max(0, state.egrCmd * (1 + state.egrErr / 100))) : null;
+	const t = clock();
+	egrUpdate(t);
+	hist.push({ t, boost: state.boost, target: state.target, rpm: state.rpm, load: state.load, egrCmd: state.egrCmd, egrAct: state.egrAct, egrFlow: egr.flowNow });
+	while (hist.length && hist[0].t < t - 60) hist.shift();
+	if (recording) rows.push(Object.assign({ time: new Date().toISOString(), egrFlow: egr.flowNow }, state));
+}
+
+function stop() {
+	if (replay) { stopReplay(); return; }
+	running = false;
+	if (link) link.close();
+	link = null;
+	if (ignored) log(`Ignored ${ignored} impossible readings (sudden jumps the next reading didn’t back up).`);
+	ignored = 0;
+	setStatus('Not connected', false);
+	['btnStop', 'btnRec', 'btnCodes'].forEach(id => byId(id).disabled = true);
+	['btnConnect', 'btnDemo', 'btnReplay'].forEach(id => byId(id).disabled = false);
+	if (recording) toggleRec();
+}
+
+// ---------- Fault codes (mode 03), clear (mode 04) ----------
+function dtc(a, b) { return 'PCBU'[a >> 6] + ((a >> 4) & 3) + (a & 15).toString(16).toUpperCase() + b.toString(16).toUpperCase().padStart(2, '0'); }
+/** Codes from mode 03 (stored), 07 (pending – seen once, not confirmed) or 0A (permanent – stay until the van proves the fault fixed). */
+async function readDtcs(mode) {
+	const svc = parseInt(mode, 16) + 0x40, raw = await link.send(mode, 5000);
+	let b;
+	if (useHdr) { const m = canMessages(raw).find(x => x.h === ecu && x.b[0] === svc); b = m ? m.b : []; }
+	else b = hexBytes(raw.split(/[\r\n]+/).map(l => l.replace(/^\s*[0-9A-F]:\s*/i, '')).join(''));
+	const i = b.indexOf(svc); b = i >= 0 ? b.slice(i + 1) : [];
+	if (isCan && b.length) b = b.slice(1); // CAN replies start with the number of codes
+	const codes = [];
+	for (let j = 0; j + 1 < b.length; j += 2) if (b[j] || b[j + 1]) codes.push(dtc(b[j], b[j + 1]));
+	return codes;
+}
+async function readCodes() {
+	if (hub) { hubSend({ cmd: 'codes' }); log('Reading fault codes…'); return; }
+	const was = running; running = false; await new Promise(r => setTimeout(r, 300));
+	const stored = await readDtcs('03'), pendingCodes = await readDtcs('07'), permanent = await readDtcs('0A');
+	if (supported.has('01')) ready = readiness(parse01(await link.send('0101' + sfx, 2000), '01')) || ready;
+	renderCodes(stored, pendingCodes, permanent);
+	log(`Fault codes – stored: ${stored.join(', ') || 'none'}; pending: ${pendingCodes.join(', ') || 'none'}; permanent: ${permanent.join(', ') || 'none'}.`);
+	if (ready) log(ready.summary);
+	if (was) { running = true; poll(Object.keys(PID).filter(p => supported.has(p))); }
+}
+function renderCodes(stored, pendingCodes, permanent) {
+	const look = c => `<a href="https://www.google.com/search?q=${c}+Renault+Trafic+2.0+dCi" target="_blank" rel="noopener" style="color:var(--blue)">look up ${c}</a>`;
+	const list = (title, codes, note) => `<p><b>${title}</b> <span class="help">${note}</span></p>` + (codes.length
+		? `<ul>${codes.map(c => `<li><code>${c}</code>${look(c)}</li>`).join('')}</ul>` : '<p class="help">None.</p>');
+	const card = byId('codesCard'); card.hidden = false;
+	byId('codes').innerHTML = list('Stored', stored, 'Confirmed faults – these turn the warning light on.')
+		+ list('Pending', pendingCodes, 'Seen once but not confirmed yet – early warnings.')
+		+ list('Permanent', permanent, 'Can’t be cleared; they go once the van’s own test passes again.')
+		+ (ready ? `<p><b>Emissions self-tests</b> <span class="help">${ready.mil ? 'Warning light ON. ' : ''}Must be complete for an MOT emissions test.</span></p><ul class="checks">${ready.tests.map(t => `<li class="${t.done ? 'good' : 'warn'}">${t.name}<span class="sub">${t.done ? 'Complete' : 'Not run yet since codes were cleared'}</span></li>`).join('')}</ul>` : '')
+		+ '<p class="help">Standard engine codes only – Renault’s own modules (gearbox, ABS, airbags, body) need DDT4All.</p>'
+		+ (stored.length && !hub ? '<p><button id="btnClear">Clear codes…</button> <span class="help">Turns the warning light off – it doesn’t fix the fault, and it resets the emissions self-tests.</span></p>' : '');
+	if (stored.length && !hub) byId('btnClear').onclick = clearCodes;
+}
+async function clearCodes() {
+	if (!confirm('Clear the stored fault codes?\n\nThis turns the engine warning light off but doesn’t fix anything, and the van will need a drive cycle before its emissions checks show ready again (matters for an MOT). Engine should be OFF, ignition ON.')) return;
+	const was = running; running = false; await new Promise(r => setTimeout(r, 300));
+	const r = await link.send('04', 5000);
+	log(/44/.test(r.replace(/\s/g, '')) ? 'Fault codes cleared.' : 'Clearing didn’t confirm: ' + r.trim());
+	byId('codes').innerHTML = '<p>Cleared. Read again after a drive to see if any come back.</p>';
+	if (was) { running = true; poll(Object.keys(PID).filter(p => supported.has(p))); }
+}
+
+// ---------- Recording ----------
+function toggleRec() {
+	if (hub) { hubSend({ cmd: 'record', on: !hub.recording }); return; }
+	recording = !recording;
+	if (recording) rows = [];
+	byId('btnRec').textContent = recording ? '■ Stop recording' : '● Record';
+	byId('btnSave').disabled = recording || !rows.length;
+	byId('status').classList.toggle('rec', recording);
+	byId('status').textContent = recording ? 'Recording' : (running ? 'Live' : 'Not connected');
+}
+function saveCsv() {
+	const keys = ['time', 'rpm', 'speed', 'load', 'boost', 'target', 'map', 'baro', 'maf', 'rail', 'coolant', 'oil', 'iat', 'ambient', 'egrCmd', 'egrErr', 'egrAct', 'egrFlow', 'egrTemp', 'throttle', 'dpfDp', 'dpfIn', 'dpfOut', 'volts', 'fuel',
+		'gear', 'torque', 'power', 'torquePct', 'torqueDemand', 'torqueRef', 'fuelRate', 'mpg', 'adblue', 'regen', 'regenPct', 'odo'];
+	const csv = [keys.join(',')].concat(rows.map(r => keys.map(k => r[k] == null ? '' : typeof r[k] === 'number' ? +r[k].toFixed(3) : r[k]).join(','))).join('\n');
+	const a = document.createElement('a');
+	a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+	a.download = `van-log-${vin ? vin.slice(-6) + '-' : ''}${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.csv`;
+	a.click();
+	log(`Saved ${rows.length} rows to ${a.download}.`);
+}
+
+// ---------- Replay: play a saved CSV back through the gauges and charts ----------
+let replay = null;
+const NUM_KEYS = ['rpm', 'speed', 'load', 'map', 'baro', 'maf', 'rail', 'coolant', 'oil', 'iat', 'ambient', 'egrCmd', 'egrErr', 'egrTemp', 'throttle', 'dpfDp', 'dpfIn', 'dpfOut', 'volts', 'fuel',
+	'gear', 'torquePct', 'torqueDemand', 'torqueRef', 'fuelRate', 'adblue', 'regen', 'regenPct', 'odo'];
+async function startReplay(file) {
+	const lines = (await file.text()).trim().split(/\r?\n/);
+	const keys = lines.shift().split(',');
+	const data = lines.map(l => { const v = l.split(','), o = {}; keys.forEach((k, i) => o[k] = v[i]); return o; })
+		.map(o => ({ t: Date.parse(o.time) / 1000, o })).filter(r => !isNaN(r.t));
+	if (!data.length) { log('That file has no readings in it.'); return; }
+	state = {}; hist.length = 0; ignored = 0; resetAnalysis(); ready = null; vin = ''; byId('codesCard').hidden = true; byId('rate').textContent = 'Replay';
+	const prev = {};
+	const speed = () => +byId('replaySpeed').value || 1;
+	let vt = data[0].t, i = 0, last = performance.now();
+	clock = () => vt;
+	document.body.classList.add('replaying');
+	replay = { name: file.name, timer: setInterval(() => {
+		const now = performance.now(); vt += (now - last) / 1000 * speed(); last = now;
+		while (i < data.length && data[i].t <= vt) {
+			const o = data[i++].o, vals = {};
+			// The log repeats the last value until a new reading arrives, so only changed values count as readings.
+			for (const k of NUM_KEYS) if (o[k] !== '' && o[k] != null && o[k] !== prev[k]) { vals[k] = +o[k]; prev[k] = o[k]; }
+			if (o.target !== '' && o.target != null) vals.boostCmd = +o.target * 100 + (vals.baro || 101.3);
+			if (o.egrAct !== '' && o.egrAct != null && o.egrAct !== prev.egrAct) { vals.egrActRaw = +o.egrAct; prev.egrAct = o.egrAct; }
+			accept(vals);
+			derive();
+		}
+		draw();
+		setStatus(`Replay ${new Date(vt * 1000).toLocaleTimeString()} · ${speed()}×`, true);
+		if (i >= data.length) { log(`Replay of ${file.name} finished.`); stopReplay(); }
+	}, 40) };
+	log(`Replaying ${file.name}: ${data.length} readings, ${Math.round(data.at(-1).t - data[0].t)} s.`);
+	['btnStop'].forEach(id => byId(id).disabled = false);
+	['btnConnect', 'btnDemo', 'btnReplay', 'btnRec'].forEach(id => byId(id).disabled = true);
+}
+function stopReplay() {
+	clearInterval(replay.timer); replay = null;
+	document.body.classList.remove('replaying');
+	if (ignored) log(`Replay ignored ${ignored} impossible readings.`);
+	ignored = 0;
+	clock = () => performance.now() / 1000;
+	byId('rate').textContent = '–';
+	setStatus('Not connected', false);
+	byId('btnStop').disabled = true;
+	['btnConnect', 'btnDemo', 'btnReplay'].forEach(id => byId(id).disabled = false);
+	if (hub) { state = {}; hist.length = 0; resetAnalysis(); hubStatus(hub.status); }
+}
+
+// ---------- Video: record this browser tab (gauges, tiles and charts) as a video file ----------
+let video = null;
+async function toggleVideo() {
+	if (video) { video.rec.stop(); return; }
+	let stream;
+	try {
+		stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false, preferCurrentTab: true, selfBrowserSurface: 'include' });
+	} catch (e) { log('Video not started: ' + e.message); return; }
+	const type = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+	const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 2500000 });
+	const chunks = [], started = new Date();
+	rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+	rec.onstop = () => {
+		stream.getTracks().forEach(t => t.stop());
+		const ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
+		const a = document.createElement('a');
+		a.href = URL.createObjectURL(new Blob(chunks, { type }));
+		a.download = `van-video-${started.toISOString().slice(0, 16).replace(/[:T]/g, '-')}.${ext}`;
+		a.click();
+		log(`Saved video ${a.download} (${Math.round((Date.now() - started) / 1000)} s).`);
+		video = null; byId('btnVideo').textContent = '🎥 Record video'; byId('btnVideo').classList.remove('rec');
+	};
+	stream.getVideoTracks()[0].addEventListener('ended', () => video && video.rec.stop()); // "Stop sharing" in Chrome
+	rec.start(1000);
+	video = { rec };
+	byId('btnVideo').textContent = '■ Stop video'; byId('btnVideo').classList.add('rec');
+	log('Recording video of this tab. Keep this tab on screen – Chrome slows down tabs that are hidden.');
+}
+
+// ---------- Drawing ----------
+const byId = id => document.getElementById(id);
+function setStatus(s, on) { const el = byId('status'); el.textContent = s; el.classList.toggle('on', !!on); }
+function fit(c) {
+	const r = c.getBoundingClientRect(), d = devicePixelRatio || 1;
+	if (c.width !== Math.round(r.width * d)) { c.width = Math.round(r.width * d); c.height = Math.round(r.height * d); }
+	const x = c.getContext('2d'); x.setTransform(d, 0, 0, d, 0, 0); return [x, r.width, r.height];
+}
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function gauge(id, v, min, max, fmt, marks, red, target, sub) {
+	const [x, w, h] = fit(byId(id));
+	x.clearRect(0, 0, w, h);
+	const cx = w / 2, cy = h * 0.62, r = Math.min(w * 0.42, h * 0.55), a0 = Math.PI * 0.8, a1 = Math.PI * 2.2;
+	const ang = q => a0 + (a1 - a0) * Math.max(0, Math.min(1, (q - min) / (max - min)));
+	x.lineCap = 'round'; x.lineWidth = 16;
+	x.strokeStyle = css('--panel2'); x.beginPath(); x.arc(cx, cy, r, a0, a1); x.stroke();
+	if (red != null) { x.strokeStyle = '#4a2326'; x.beginPath(); x.arc(cx, cy, r, ang(red), a1); x.stroke(); }
+	if (v != null) { x.strokeStyle = red != null && v >= red ? css('--bad') : css('--accent'); x.beginPath(); x.arc(cx, cy, r, a0, ang(v)); x.stroke(); }
+	if (target != null) { const a = ang(target); x.strokeStyle = css('--blue'); x.lineWidth = 4; x.beginPath(); x.moveTo(cx + Math.cos(a) * (r - 14), cy + Math.sin(a) * (r - 14)); x.lineTo(cx + Math.cos(a) * (r + 14), cy + Math.sin(a) * (r + 14)); x.stroke(); }
+	x.fillStyle = css('--muted'); x.font = '12px -apple-system, sans-serif'; x.textAlign = 'center';
+	for (const m of marks) { const a = ang(m); x.fillText(String(m), cx + Math.cos(a) * (r - 30), cy + Math.sin(a) * (r - 30) + 4); }
+	x.fillStyle = css('--text'); x.font = '650 44px -apple-system, sans-serif';
+	x.fillText(v == null ? '–' : fmt(v), cx, cy + 10);
+	if (target != null) { x.fillStyle = css('--blue'); x.font = '14px -apple-system, sans-serif'; x.fillText('target ' + fmt(target), cx, cy + 36); }
+	else if (sub) { x.fillStyle = css('--muted'); x.font = '14px -apple-system, sans-serif'; x.fillText(sub, cx, cy + 36); }
+}
+function chart(id, series, min, max) {
+	const [x, w, h] = fit(byId(id));
+	x.clearRect(0, 0, w, h);
+	const now = clock(), X = t => w - (now - t) / 60 * w, pad = 6;
+	x.strokeStyle = css('--line'); x.lineWidth = 1;
+	for (let i = 0; i <= 4; i++) { const y = pad + (h - 2 * pad) * i / 4; x.beginPath(); x.moveTo(0, y); x.lineTo(w, y); x.stroke(); }
+	for (const s of series) {
+		const Y = v => h - pad - (h - 2 * pad) * (v - s.min) / (s.max - s.min);
+		x.strokeStyle = s.color; x.lineWidth = s.w || 2; x.setLineDash(s.dash || []); x.beginPath();
+		let on = false;
+		for (const p of hist) { const v = p[s.key]; if (v == null) { on = false; continue; } on ? x.lineTo(X(p.t), Y(v)) : x.moveTo(X(p.t), Y(v)); on = true; }
+		x.stroke(); x.setLineDash([]);
+	}
+}
+let drawn = 0;
+function draw() {
+	if (performance.now() - drawn < 90) return; // about 10 frames a second is plenty
+	drawn = performance.now();
+	gauge('gBoost', state.boost, -0.2, 2.6, v => v.toFixed(2), [0, 0.5, 1, 1.5, 2, 2.5], null, state.target);
+	gauge('gRpm', state.rpm, 0, 5000, v => Math.round(v).toString(), [0, 1000, 2000, 3000, 4000, 5000], 4300, null, state.gear != null ? (state.gear === 0 ? 'neutral' : 'gear ' + state.gear) : null);
+	for (const [k, , unit, fmt, cls] of TILES) {
+		const el = byId('t-' + k), v = state[k];
+		el.classList.toggle('na', v == null);
+		el.classList.remove('warn', 'bad');
+		if (v == null) { el.querySelector('.v').innerHTML = `–<span class="u">${unit}</span>`; continue; }
+		el.querySelector('.v').innerHTML = `${fmt(v)}<span class="u">${unit}</span>`;
+		const c = cls && cls(v, state); if (c) el.classList.add(c);
+	}
+	chart('cBoost', [{ key: 'target', color: css('--blue'), min: -0.2, max: 2.6, dash: [5, 4] }, { key: 'boost', color: css('--accent'), min: -0.2, max: 2.6, w: 2.5 }]);
+	chart('cRpm', [{ key: 'load', color: css('--muted'), min: 0, max: 100, w: 1.5 }, { key: 'rpm', color: css('--good'), min: 0, max: 5000, w: 2.5 }]);
+	// EGR panel: shown once the vehicle reports EGR. Findings refresh about once a second.
+	const card = byId('egrCard');
+	card.hidden = state.egrCmd == null;
+	if (!card.hidden) {
+		chart('cEgr', [{ key: 'egrCmd', color: css('--blue'), min: 0, max: 100, dash: [5, 4] }, { key: 'egrAct', color: css('--accent'), min: 0, max: 100, w: 2.5 }, { key: 'egrFlow', color: css('--good'), min: 0, max: 100, w: 2 }]);
+		if (performance.now() - (draw.egrAt || 0) > 1000) {
+			draw.egrAt = performance.now();
+			byId('egrChecks').innerHTML = egrFindings().map(([c, h, d]) => `<li class="${c}"><b>${h}</b><span class="sub">${d}</span></li>`).join('');
+		}
+	}
+}
+
+// ---------- Buttons ----------
+byId('btnConnect').onclick = () => {
+	if (!('serial' in navigator)) { log('This browser can’t use USB adapters. Open this page in Chrome or Edge.'); alert('Please open this page in Chrome or Edge – Safari can’t talk to USB adapters.'); return; }
+	start('serial');
+};
+byId('btnDemo').onclick = () => start('demo');
+byId('btnStop').onclick = stop;
+byId('btnRec').onclick = toggleRec;
+byId('btnSave').onclick = saveCsv;
+byId('btnCodes').onclick = readCodes;
+byId('btnReplay').onclick = () => byId('fileReplay').click();
+byId('fileReplay').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) startReplay(f); };
+byId('btnVideo').onclick = toggleVideo;
+byId('engineL').value = engineL.toFixed(1);
+byId('engineL').onchange = e => {
+	const v = +e.target.value;
+	if (v >= 0.8 && v <= 8) { engineL = v; egr.shut.length = 0; egr.open.length = 0; try { localStorage.setItem('engineL', v); } catch (err) {} }
+};
+addEventListener('resize', draw);
+// Keep the screen awake while connected.
+let wake = null;
+document.addEventListener('visibilitychange', async () => { if (running && document.visibilityState === 'visible' && navigator.wakeLock) try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} });
+// ---------- Hub mode: when the Home Assistant add-on on the van's Pi serves this page ----------
+// The Pi talks to the adapter and records trips; this page just shows its live readings and controls it.
+let hub = null;
+function hubSend(m) { if (hub && hub.ws && hub.ws.readyState === 1) hub.ws.send(JSON.stringify(m)); }
+function hubStatus(st) {
+	if (!st) return;
+	hub.status = st; hub.recording = st.recording;
+	if (st.ready) ready = st.ready;
+	if (st.vin) vin = st.vin;
+	if (st.litres && !hub.litresSet) { hub.litresSet = true; engineL = st.litres; byId('engineL').value = (+st.litres).toFixed(1); }
+	byId('autoRec').checked = !!st.auto;
+	byId('btnRec').disabled = false;
+	byId('btnRec').textContent = st.recording ? '■ Stop recording' : '● Record';
+	byId('btnCodes').disabled = !st.connected;
+	if (replay) return;
+	setStatus(st.recording ? st.trip.text : st.connected ? 'Live from van' : 'Van off – waiting', st.connected);
+	byId('status').classList.toggle('rec', !!st.recording);
+}
+function hubTrips(list) {
+	const el = byId('tripList');
+	if (!list.length) return;
+	el.innerHTML = list.map((t, i) => `<div class="trip"><div class="t">${t.headline}</div>
+		<div class="d">${[t.max_boost_bar != null ? `max boost ${t.max_boost_bar} bar` : '', t.max_coolant != null ? `coolant up to ${t.max_coolant} °C` : '',
+			t.egr_verdict ? `EGR: ${t.egr_verdict}${t.egr_flow_pct != null ? ` (~${t.egr_flow_pct}% gas)` : ''}` : '',
+			(t.codes_stored || []).length ? `codes: ${t.codes_stored.join(', ')}` : ''].filter(Boolean).join(' · ')}</div>
+		<div class="a"><button data-replay="${i}">Replay</button><a href="trips/${encodeURIComponent(t.file)}" download>CSV</a></div></div>`).join('');
+	el.querySelectorAll('[data-replay]').forEach(b => b.onclick = async () => {
+		const t = list[+b.dataset.replay], r = await fetch('trips/' + encodeURIComponent(t.file));
+		if (!r.ok) { log('Couldn’t load ' + t.file); return; }
+		startReplay(new File([await r.blob()], t.file));
+	});
+}
+function connectHub() {
+	const ws = new WebSocket(new URL('ws', location.href).href.replace(/^http/, 'ws'));
+	hub.ws = ws;
+	ws.onmessage = e => {
+		const m = JSON.parse(e.data);
+		if (m.type === 'state' && !replay) { for (const k of Object.keys(state)) delete state[k]; Object.assign(state, m.s); derive(); draw(); }
+		else if (m.type === 'status') hubStatus(m);
+		else if (m.type === 'log') { logEl.textContent += m.text + '\n'; logEl.scrollTop = 1e9; }
+		else if (m.type === 'logs') { logEl.textContent = m.lines.join('\n') + '\n'; logEl.scrollTop = 1e9; }
+		else if (m.type === 'trips') hubTrips(m.list);
+		else if (m.type === 'codes') { if (m.ready) ready = m.ready; renderCodes(m.stored, m.pending, m.permanent); }
+	};
+	ws.onclose = () => { if (!replay) setStatus('Reconnecting to the van’s Pi…', false); setTimeout(connectHub, 3000); };
+}
+async function tryHub() {
+	if (location.protocol === 'file:') return false;
+	try { const r = await fetch('hub.json', { cache: 'no-store' }); if (!r.ok || !(await r.json()).hub) return false; } catch (e) { return false; }
+	hub = { ws: null, status: null, recording: false };
+	document.body.classList.add('hub');
+	document.title = 'Van engine';
+	byId('tripsCard').hidden = false;
+	byId('autoRec').onchange = e => hubSend({ cmd: 'auto', on: e.target.checked });
+	connectHub();
+	return true;
+}
+// Phones and tablets (iPhone especially) can’t record the screen from a web page.
+if (!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)) { byId('btnVideo').hidden = true; byId('videoHelp').hidden = true; }
+draw();
+tryHub().then(on => { if (!on) log('Ready. Press Demo to try it with a simulated van, or Connect adapter.'); });
+</script>
+</body>
+</html>

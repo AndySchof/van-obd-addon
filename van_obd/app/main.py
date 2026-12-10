@@ -1,0 +1,279 @@
+"""Van OBD add-on: keeps a connection to the OBD adapter, publishes readings to Home Assistant,
+records trips when asked (or every drive), and serves the engine dashboard in the sidebar."""
+import asyncio
+import json
+import logging
+import os
+import time
+import urllib.request
+from collections import deque
+
+from aiohttp import web
+
+from elm import BleLink, SerialLink, SimLink, LinkError
+from obd import Engine
+from ha import HA, ha_values
+from trips import Trips
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s', datefmt='%H:%M:%S')
+log = logging.getLogger('van_obd')
+
+DATA = os.environ.get('VAN_DATA', '/data')
+SHARE = os.environ.get('VAN_TRIPS', '/share/van_obd')
+WWW = os.environ.get('VAN_WWW', '/www')
+GAP_CLOSE = 600   # a recording survives a stop of up to 10 minutes (fuel, shop); after that the trip is saved
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def mqtt_settings():
+    """From the Supervisor (the Mosquitto add-on), or environment variables when testing outside Home Assistant."""
+    tok = os.environ.get('SUPERVISOR_TOKEN')
+    if tok:
+        try:
+            req = urllib.request.Request('http://supervisor/services/mqtt', headers={'Authorization': f'Bearer {tok}'})
+            return json.load(urllib.request.urlopen(req, timeout=10))['data']
+        except Exception as e:
+            log.warning('Could not get MQTT details from Home Assistant: %s', e)
+    return {'host': os.environ.get('MQTT_HOST', 'localhost'), 'port': int(os.environ.get('MQTT_PORT', 1883)),
+            'username': os.environ.get('MQTT_USER'), 'password': os.environ.get('MQTT_PASSWORD')}
+
+
+class App:
+    def __init__(self):
+        self.opts = {'connection': 'ble', 'adapter': '', 'serial_port': '/dev/ttyUSB0', 'engine_litres': 2.0, 'publish_seconds': 2}
+        self.opts.update(load(os.path.join(DATA, 'options.json'), {}))
+        if os.environ.get('VAN_CONNECTION'):
+            self.opts['connection'] = os.environ['VAN_CONNECTION']
+        self.settings = load(os.path.join(DATA, 'settings.json'), {'auto_record': False})
+        self.trips = Trips(SHARE)
+        self.logs = deque(maxlen=200)
+        self.clients = set()
+        self.engine = None
+        self.connected = False
+        self.want_record = False
+        self.codes_wanted = False
+        self.last_seen = 0
+        self.loop = None
+        self.ha = HA(mqtt_settings(), self._ts(self.set_record), self._ts(self.set_auto), self._ts(self.ask_codes))
+        self.ha.pub('auto_record/state', 'ON' if self.settings['auto_record'] else 'OFF')
+        self.ha.pub('record/state', 'OFF')
+        self.ha.pub('connected', 'OFF')
+        self.ha.pub('trip', self.trips.live())
+        if self.trips.list():
+            self.ha.pub('last_trip', self.trips.list()[0])
+
+    def _ts(self, fn):
+        """MQTT callbacks arrive on another thread; hand them to the event loop."""
+        return lambda *a: self.loop and self.loop.call_soon_threadsafe(fn, *a)
+
+    def say(self, text):
+        log.info(text)
+        line = time.strftime('%H:%M:%S  ') + text
+        self.logs.append(line)
+        self.broadcast({'type': 'log', 'text': line})
+
+    def save_settings(self):
+        os.makedirs(DATA, exist_ok=True)
+        with open(os.path.join(DATA, 'settings.json'), 'w') as f:
+            json.dump(self.settings, f)
+
+    # ----- controls (from Home Assistant or the sidebar page) -----
+    def set_record(self, on):
+        self.want_record = on
+        if on and not self.trips.cur:
+            name = self.trips.start(self.engine.vin if self.engine else '')
+            self.say(f'Recording started: {name}')
+        elif not on and self.trips.cur:
+            self.loop.create_task(self.finish_trip())
+        self.publish_status()
+
+    def set_auto(self, on):
+        self.settings['auto_record'] = on
+        self.save_settings()
+        self.ha.pub('auto_record/state', 'ON' if on else 'OFF')
+        self.say('Auto-record every drive: ' + ('on' if on else 'off'))
+        self.publish_status()
+
+    def ask_codes(self):
+        self.codes_wanted = True
+
+    async def finish_trip(self):
+        if not self.trips.cur:
+            return
+        extra = self.engine.egr.summary() if self.engine else {}
+        if self.engine and self.connected:
+            try:
+                codes = await self.engine.read_codes()
+                extra.update({'codes_stored': codes['stored'], 'codes_pending': codes['pending']})
+            except Exception:
+                pass
+        summary = self.trips.stop(extra)
+        self.want_record = False
+        if summary:
+            self.say(f"Trip saved: {summary['headline']}")
+            self.ha.pub('last_trip', summary)
+            self.broadcast({'type': 'trips', 'list': self.trips.list()[:50]})
+        else:
+            self.say('Recording stopped (too short to keep).')
+        self.publish_status()
+
+    def publish_status(self):
+        self.ha.pub('record/state', 'ON' if self.trips.cur else 'OFF')
+        self.ha.pub('trip', self.trips.live())
+        self.broadcast(self.status())
+
+    def status(self):
+        e = self.engine
+        return {'type': 'status', 'connected': self.connected, 'recording': bool(self.trips.cur), 'trip': self.trips.live(),
+                'auto': self.settings['auto_record'], 'vin': e.vin if e else '', 'ready': e.ready if e else None,
+                'connection': self.opts['connection'], 'litres': self.opts['engine_litres']}
+
+    def broadcast(self, msg):
+        if not self.clients:
+            return
+        data = json.dumps(msg)
+        for ws in list(self.clients):
+            if not ws.closed:
+                self.loop.create_task(ws.send_str(data))
+
+    # ----- the adapter loop: connect, poll, retry forever -----
+    def make_link(self):
+        c = self.opts['connection']
+        if c == 'demo':
+            return SimLink()
+        if c == 'usb':
+            return SerialLink(self.opts.get('serial_port'))
+        return BleLink(self.opts.get('adapter'))
+
+    async def run_adapter(self):
+        quiet = 0
+        while True:
+            link = self.make_link()
+            try:
+                await link.open()
+                self.say(f'Adapter found: {getattr(link, "name", "")}')
+                self.engine = Engine(link, self.say, float(self.opts['engine_litres']))
+                await self.engine.connect()
+                self.set_connected(True)
+                quiet = 0
+                await self.poll()
+            except LinkError as e:
+                if quiet % 30 == 0:   # don't fill the log while the van is parked
+                    self.say(str(e))
+                quiet += 1
+            except Exception as e:
+                self.say(f'Adapter problem: {e}')
+            finally:
+                self.set_connected(False)
+                await link.close()
+            if self.trips.cur and time.monotonic() - self.last_seen > GAP_CLOSE:
+                await self.finish_trip()
+            await asyncio.sleep(10)
+
+    def set_connected(self, on):
+        if on == self.connected:
+            return
+        self.connected = on
+        self.ha.pub('connected', 'ON' if on else 'OFF')
+        if not on:
+            self.say('Van disconnected' + (' – recording paused; it continues if the van is back within 10 minutes.' if self.trips.cur else '.'))
+        self.publish_status()
+
+    async def poll(self):
+        e, last_pub, last_push, misses = self.engine, 0, 0, 0
+        while True:
+            got = await e.cycle()
+            now = time.monotonic()
+            misses = 0 if got else misses + 1
+            if misses >= 10:
+                raise LinkError('The van stopped answering (ignition off?)')
+            self.last_seen = now
+            s = e.state
+            running = (s.get('rpm') or 0) > 400
+            if self.settings['auto_record'] and running and not self.trips.cur:
+                self.set_record(True)
+            if self.trips.cur:
+                self.trips.add(s, now)
+            if now - last_push > 0.2:
+                last_push = now
+                self.broadcast({'type': 'state', 's': {k: v for k, v in s.items() if v is not None}})
+            if now - last_pub >= self.opts['publish_seconds']:
+                last_pub = now
+                vals = ha_values(s)
+                self.ha.pub('live', vals, retain=False)
+                self.ha.pub('keep', {k: v for k, v in vals.items() if k in ('fuel', 'adblue', 'regenPct', 'odo_mi')})
+                if self.trips.cur:
+                    self.ha.pub('trip', self.trips.live())
+            if self.codes_wanted:
+                self.codes_wanted = False
+                codes = await e.read_codes()
+                self.say(f"Fault codes – stored: {', '.join(codes['stored']) or 'none'}; pending: {', '.join(codes['pending']) or 'none'}; permanent: {', '.join(codes['permanent']) or 'none'}.")
+                self.ha.pub('codes', {'count': len(codes['stored']), **codes})
+                self.broadcast({'type': 'codes', **codes})
+
+    # ----- the sidebar page -----
+    async def index(self, req):
+        return web.FileResponse(os.path.join(WWW, 'index.html'), headers={'Cache-Control': 'no-cache'})
+
+    async def hub(self, req):
+        return web.json_response({'hub': True})
+
+    async def trips_list(self, req):
+        return web.json_response(self.trips.list()[:200])
+
+    async def trip_file(self, req):
+        name = os.path.basename(req.match_info['name'])
+        path = os.path.join(self.trips.dir, name)
+        if not name.endswith('.csv') or not os.path.exists(path):
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={'Content-Disposition': f'attachment; filename="{name}"'})
+
+    async def ws(self, req):
+        ws = web.WebSocketResponse(heartbeat=30)
+        await ws.prepare(req)
+        self.clients.add(ws)
+        await ws.send_str(json.dumps(self.status()))
+        await ws.send_str(json.dumps({'type': 'logs', 'lines': list(self.logs)}))
+        await ws.send_str(json.dumps({'type': 'trips', 'list': self.trips.list()[:50]}))
+        if self.engine and self.engine.state:
+            await ws.send_str(json.dumps({'type': 'state', 's': {k: v for k, v in self.engine.state.items() if v is not None}}))
+        try:
+            async for msg in ws:
+                try:
+                    m = json.loads(msg.data)
+                except Exception:
+                    continue
+                if m.get('cmd') == 'record':
+                    self.set_record(bool(m.get('on')))
+                elif m.get('cmd') == 'auto':
+                    self.set_auto(bool(m.get('on')))
+                elif m.get('cmd') == 'codes':
+                    if self.connected:
+                        self.ask_codes()
+                    else:
+                        await ws.send_str(json.dumps({'type': 'log', 'text': time.strftime('%H:%M:%S  ') + 'The van isn’t connected, so codes can’t be read now.'}))
+        finally:
+            self.clients.discard(ws)
+        return ws
+
+    async def main(self):
+        self.loop = asyncio.get_running_loop()
+        app = web.Application()
+        app.add_routes([web.get('/', self.index), web.get('/hub.json', self.hub), web.get('/ws', self.ws),
+                        web.get('/trips', self.trips_list), web.get('/trips/{name}', self.trip_file)])
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('VAN_PORT', 8099))).start()
+        self.say(f"Van OBD started ({self.opts['connection']} connection). Trips are saved in {SHARE}.")
+        await self.run_adapter()
+
+
+if __name__ == '__main__':
+    asyncio.run(App().main())

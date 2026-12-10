@@ -1,0 +1,270 @@
+"""Talking to an ELM327-type OBD adapter (vLinker and similar) over Bluetooth LE, USB serial, or a simulated van.
+
+Every link has the same shape: open(), send(command, timeout) -> reply text (up to the '>' prompt), close().
+The engine logic on top is a port of the browser dashboard's (van-dashboard/index.html), so both behave the same.
+"""
+import asyncio
+import math
+import random
+import re
+import time
+
+def hex_bytes(s):
+    s = re.sub(r'[^0-9A-Fa-f]', '', s)
+    return [int(s[i:i + 2], 16) for i in range(0, len(s) - 1, 2)]
+
+
+class LinkError(Exception):
+    pass
+
+
+# ---------- Bluetooth LE (vLinker MC+, OBDLink CX and other BLE adapters) ----------
+class BleLink:
+    """Finds the adapter by name or address, then uses its serial-style service: one characteristic we write
+    commands to and one that notifies replies. Different adapters use different IDs, so we look for the pair."""
+    NAMES = re.compile(r'vlinker|obd|elm|ios-vlink|android-vlink|veepeak|obdlink|kiwi|v-link|icar', re.I)
+
+    def __init__(self, adapter=''):
+        self.want = (adapter or '').strip()
+        self.client = None
+        self.buf = ''
+        self.event = asyncio.Event()
+
+    async def open(self):
+        from bleak import BleakClient, BleakScanner
+        dev = None
+        if re.fullmatch(r'([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', self.want):
+            dev = await BleakScanner.find_device_by_address(self.want, timeout=15)
+        else:
+            want = self.want.lower()
+            dev = await BleakScanner.find_device_by_filter(
+                lambda d, ad: bool(d.name) and (want in d.name.lower() if want else bool(self.NAMES.search(d.name))), timeout=15)
+        if not dev:
+            raise LinkError('Bluetooth adapter not found (van off, or out of range?)')
+        self.name = f'{dev.name} ({dev.address})'
+        self.client = BleakClient(dev, timeout=20)
+        await self.client.connect()
+        notify = write = None
+        for svc in self.client.services:
+            n = [c for c in svc.characteristics if {'notify', 'indicate'} & set(c.properties)]
+            w = [c for c in svc.characteristics if {'write', 'write-without-response'} & set(c.properties)]
+            if n and w and not svc.uuid.startswith('0000180'):   # skip the standard info services
+                notify, write = n[0], w[0]
+                break
+        if not notify:
+            await self.client.disconnect()
+            raise LinkError('Connected, but the adapter has no serial service I recognise')
+        self.write_char = write
+        self.with_response = 'write' in write.properties and 'write-without-response' not in write.properties
+        await self.client.start_notify(notify, self._on_data)
+
+    def _on_data(self, _, data):
+        self.buf += data.decode('latin-1')
+        if '>' in self.buf:
+            self.event.set()
+
+    async def send(self, cmd, timeout=3.0):
+        if not self.client or not self.client.is_connected:
+            raise LinkError('Bluetooth connection lost')
+        self.buf = ''
+        self.event.clear()
+        data = (cmd + '\r').encode()
+        for i in range(0, len(data), 20):   # small chunks suit every BLE adapter
+            await self.client.write_gatt_char(self.write_char, data[i:i + 20], response=self.with_response)
+        try:
+            await asyncio.wait_for(self.event.wait(), timeout)
+        except asyncio.TimeoutError:
+            return 'TIMEOUT'
+        out = self.buf[:self.buf.index('>')]
+        self.buf = ''
+        return out
+
+    async def close(self):
+        try:
+            if self.client:
+                await self.client.disconnect()
+        except Exception:
+            pass
+
+
+# ---------- USB (vLinker FS and other USB adapters) ----------
+class SerialLink:
+    def __init__(self, port='/dev/ttyUSB0'):
+        self.port = port or '/dev/ttyUSB0'
+        self.ser = None
+        self.late = False
+
+    async def open(self):
+        import serial
+        try:
+            self.ser = serial.Serial(self.port, 115200, timeout=0.05)
+        except Exception as e:
+            raise LinkError(f'USB adapter not found on {self.port}: {e}')
+        self.name = self.port
+
+    def _exchange(self, cmd, timeout):
+        if self.late:   # a reply that arrived after a timeout would be mistaken for the next answer
+            time.sleep(0.25)
+            self.late = False
+        self.ser.reset_input_buffer()
+        self.ser.write((cmd + '\r').encode())
+        buf, end = '', time.monotonic() + timeout
+        while time.monotonic() < end:
+            chunk = self.ser.read(256)
+            if chunk:
+                buf += chunk.decode('latin-1')
+                if '>' in buf:
+                    return buf[:buf.index('>')]
+        self.late = True
+        return 'TIMEOUT'
+
+    async def send(self, cmd, timeout=3.0):
+        try:
+            return await asyncio.get_running_loop().run_in_executor(None, self._exchange, cmd, timeout)
+        except Exception as e:
+            raise LinkError(f'USB adapter: {e}')
+
+    async def close(self):
+        try:
+            self.ser and self.ser.close()
+        except Exception:
+            pass
+
+
+# ---------- A simulated automatic van for testing (answers like a real adapter) ----------
+class SimLink:
+    name = 'demo van'
+
+    async def open(self):
+        self.t0 = time.monotonic()
+        self.hdr = False
+        self.only = None
+        self.act = 101.0
+        self.egr = 0.0
+
+    def state(self):
+        t = time.monotonic() - self.t0
+        cyc = t % 40
+        pull = 22 < cyc < 30
+        rpm = 1600 + (cyc - 22) * 330 if pull else 1700 + 250 * math.sin(t / 3) + (-900 + cyc * 225 if cyc < 4 else 0)
+        load = 92 if pull else 35 + 15 * math.sin(t / 2.3)
+        target = 101 + (175 if pull else 40 + load * 0.6)
+        self.act += (target - self.act) * 0.25
+        egr_cmd = 30 if load < 50 else 0
+        self.egr += (egr_cmd - self.egr) * 0.3
+        iat = 32
+        air = rpm / 120 * 0.002 * self.act * 1000 / (287 * (iat + 273)) * 1000
+        maf = air * 0.92 * (1 - self.egr * 0.009)
+        speed = min(110, 35 + t * 0.4 + ((cyc - 22) * 4 if pull else 0))
+        gear = 2 if speed < 20 else 3 if speed < 40 else 4 if speed < 60 else 5 if speed < 80 else 6
+        return dict(t=t, rpm=rpm, load=load, target=target, act=self.act, speed=speed, egrCmd=egr_cmd, egrAct=self.egr, maf=maf, iat=iat, gear=gear)
+
+    def _fmt(self, ecu, b):
+        b = ['%02X' % x for x in b]
+        if not self.hdr:
+            return ' '.join(b)
+        if len(b) <= 7:
+            return f'{ecu} 0{len(b)} ' + ' '.join(b)
+        out = [f'{ecu} 10 %02X ' % len(b) + ' '.join(b[:6])]
+        n = 1
+        for i in range(6, len(b), 7):
+            out.append(f'{ecu} 2{n % 16:X} ' + ' '.join(b[i:i + 7]))
+            n += 1
+        return '\r'.join(out)
+
+    async def send(self, cmd, timeout=3.0):
+        await asyncio.sleep(0.018)
+        if cmd.startswith('AT'):
+            if cmd in ('ATH1', 'ATH0'):
+                self.hdr = cmd == 'ATH1'
+            if cmd.startswith('ATSH'):
+                self.only = cmd[4:]
+            if cmd == 'ATZ':
+                self.hdr, self.only = False, None
+            return {'ATRV': '14.2V', 'ATDPN': 'A6', 'ATZ': 'ELM327 v1.5 (demo)'}.get(cmd, 'OK')
+        replies = []
+        if not self.only or self.only == '7E0':
+            m = self._engine(cmd)
+            if m:
+                replies.append(('7E8', hex_bytes(m)))
+        if not self.only or self.only == '7E1':
+            g = self._gearbox(cmd)
+            if g:
+                if replies and random.random() < 0.15:
+                    replies.insert(0, ('7E9', g))
+                else:
+                    replies.append(('7E9', g))
+        if not replies:
+            return 'NO DATA'
+        if len(cmd) == 5:
+            replies = replies[:1]
+        return '\r'.join(self._fmt(e, b) for e, b in replies)
+
+    def _gearbox(self, cmd):
+        if not cmd.startswith('01'):
+            return None
+        pid = cmd[2:4]
+        if pid == '00':
+            return [0x41, 0x00, 0x00, 0x30, 0x00, 0x01]
+        if pid in ('20', '40', '60', '80'):
+            return [0x41, int(pid, 16), 0, 0, 0, 1]
+        if pid == 'A0':
+            return [0x41, 0xA0, 0x10, 0, 0, 0]
+        if pid == 'A4':
+            return [0x41, 0xA4, 0x02, self.state()['gear'] << 4, 0, 0]
+        if pid == '0C':
+            return [0x41, 0x0C, 0, 0]
+        if pid == '0B':
+            return [0x41, 0x0B, 10]
+        return None
+
+    def _engine(self, cmd):
+        from obd import PIDS
+        if cmd == '03':
+            return '43 02 04 01 24 63'
+        if cmd == '07':
+            return '47 01 04 02'
+        if cmd == '0A':
+            return '4A 00'
+        if cmd == '04':
+            return '44'
+        if cmd == '0902':
+            return '49 02 01 ' + ' '.join('%02X' % ord(c) for c in 'VF1FL000069123456')
+        pid = cmd[2:4]
+        s = self.state()
+        h = lambda n: '%02X' % max(0, min(255, round(n)))
+        w = lambda n: h(int(n) // 256) + ' ' + h(int(n) % 256)
+        if pid in ('00', '20', '40', '60', '80', 'A0'):
+            base, bits = int(pid, 16), [0, 0, 0, 0]
+            for k in list(PIDS) + ['01']:
+                if k in ('A4', '66'):
+                    continue
+                n = int(k, 16) - base - 1
+                if 0 <= n < 32:
+                    bits[n >> 3] |= 0x80 >> (n & 7)
+            if base < 0xA0:
+                bits[3] |= 1
+            return f'41 {pid} ' + ' '.join(h(b) for b in bits)
+        odo = 48213.4 + s['t'] * s['speed'] / 3600
+        r = {
+            '01': '00 0F EB 40',
+            '0C': w(round(s['rpm'] * 4)), '0D': h(s['speed']), '04': h(s['load'] * 2.55), '0B': h(min(255, s['act'])), '33': h(101),
+            '05': h(128), '0F': h(s['iat'] + 40), '5C': h(135), '46': h(49), '10': w(round(s['maf'] * 100)),
+            '23': w(round((350 + s['load'] * 11) * 10)), '2C': h(s['egrCmd'] * 2.55),
+            '2D': h(128 + (s['egrAct'] - s['egrCmd']) / max(s['egrCmd'], 1) * 128), '42': w(14150),
+            '2F': h(60 * 2.55), '70': '03 ' + w(round(s['target'] * 32)) + ' ' + w(round(s['act'] * 32)) + ' 00 00 00 00',
+            '87': '01 ' + w(round(s['act'] * 32)) + ' 00 00', '7A': '01 ' + w(round((6 + s['load'] * 0.12) * 100)) + ' 00 00 00 00',
+            '7C': '03 ' + w(round((280 + s['load'] * 3 + 40) * 10)) + ' ' + w(round((250 + s['load'] * 2.5 + 40) * 10)),
+            '69': '03 ' + h(s['egrCmd'] * 2.55) + ' ' + h(s['egrAct'] * 2.55) + ' 00 00 00 00',
+            '6B': '01 ' + h(140 + s['egrAct'] * 3 + 40) + ' 00 00 00',
+            '6A': '03 ' + h((70 if s['load'] < 50 else 100) * 2.55) + ' ' + h((68 if s['load'] < 50 else 99) * 2.55) + ' 00 00',
+            '61': h(s['load'] * 0.95 + 125), '62': h(s['load'] * 0.9 + 125), '63': w(340),
+            '5E': w(round((1 + s['load'] * 0.18) * 20)),
+            'A6': ' '.join(h(int(odo * 10) >> sh & 255) for sh in (24, 16, 8, 0)),
+            '85': '20 00 00 00 00 ' + h(46 * 2.55) + ' 00 00 00 00',
+            '8B': '11 00 ' + h(38 * 2.55) + ' 00 00 00 00',
+        }.get(pid)
+        return f'41 {pid} {r}' if r else None
+
+    async def close(self):
+        pass

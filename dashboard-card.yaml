@@ -1,0 +1,60 @@
+# A "Van engine" view for your Home Assistant dashboard.
+# Dashboard → ⋮ → Edit dashboard → ⋮ → Raw configuration editor, and add this under `views:`
+# (or add a new view and paste the `cards:` part into its YAML).
+title: Van engine
+path: van-engine
+icon: mdi:engine
+cards:
+  - type: tile
+    entity: switch.van_record
+    name: Record trip
+    features_position: bottom
+  - type: entities
+    entities:
+      - entity: binary_sensor.van_connected
+      - entity: sensor.van_trip_status
+      - entity: switch.van_auto_record
+  - type: horizontal-stack
+    cards:
+      - type: gauge
+        entity: sensor.van_boost
+        name: Boost
+        min: 0
+        max: 2.5
+      - type: gauge
+        entity: sensor.van_rpm
+        name: RPM
+        min: 0
+        max: 5000
+        severity: { green: 0, yellow: 3800, red: 4300 }
+  - type: glance
+    columns: 4
+    entities:
+      - sensor.van_speed_mph
+      - sensor.van_gear
+      - sensor.van_coolant
+      - sensor.van_oil
+      - sensor.van_mpg
+      - sensor.van_power
+      - sensor.van_volts
+      - sensor.van_adblue
+  - type: history-graph
+    title: EGR
+    hours_to_show: 1
+    entities:
+      - sensor.van_egrcmd
+      - sensor.van_egract
+      - sensor.van_egrflow
+  - type: markdown
+    title: Last trip
+    content: >
+      {% set t = states.sensor.van_last_trip %}
+      **{{ t.state }}**{% if t.attributes.max_boost_bar is defined %}
+
+      Max boost {{ t.attributes.max_boost_bar }} bar · coolant up to {{ t.attributes.max_coolant }} °C
+      {% if t.attributes.egr_verdict is defined %}· EGR: {{ t.attributes.egr_verdict }}{% endif %}
+      {% if t.attributes.codes_stored %}· Codes: {{ t.attributes.codes_stored | join(', ') }}{% endif %}{% endif %}
+  - type: entities
+    entities:
+      - entity: sensor.van_fault_codes
+      - entity: button.van_read_codes

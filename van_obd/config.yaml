@@ -1,0 +1,34 @@
+name: Van OBD
+version: "0.1.0"
+slug: van_obd
+description: Live engine data from an OBD adapter (Bluetooth or USB), trip recording and an engine dashboard.
+url: https://github.com/AndySchof/van-obd-addon
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: application
+boot: auto
+host_dbus: true
+uart: true
+usb: true
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:engine
+panel_title: Van engine
+services:
+  - mqtt:need
+map:
+  - share:rw
+options:
+  connection: ble
+  adapter: ""
+  serial_port: /dev/ttyUSB0
+  engine_litres: 2.0
+  publish_seconds: 2
+schema:
+  connection: list(ble|usb|demo)
+  adapter: str?
+  serial_port: str?
+  engine_litres: float(0.8,8)
+  publish_seconds: int(1,30)
