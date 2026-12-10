@@ -9,6 +9,70 @@ KEYS = ['time', 'rpm', 'speed', 'load', 'boost', 'target', 'map', 'baro', 'maf',
         'gear', 'torque', 'power', 'torquePct', 'torqueDemand', 'torqueRef', 'fuelRate', 'mpg', 'adblue', 'regen', 'regenPct', 'odo']
 
 
+def _avg(xs, dp=1):
+    return round(sum(xs) / len(xs), dp) if len(xs) >= 10 else None
+
+
+class Health:
+    """Like-for-like numbers per trip, so trips can be compared week to week: each is only measured in the same
+    conditions (full load in the mid-range, steady cruising when warm, the first seconds after starting)."""
+    def __init__(self):
+        self.full_short, self.cruise_cool, self.cruise_oil, self.cruise_dpf, self.cruise_iat = [], [], [], [], []
+        self.run_volts, self.start_volts = [], []
+        self.cold_t = self.warm_t = None
+        self.regen_on, self.regens, self.regen_s, self.idle_s, self.run_s, self.full_s = False, 0, 0.0, 0.0, 0.0, 0.0
+        self.t0 = None
+
+    def add(self, s, t, dt):
+        rpm, speed, load = s.get('rpm') or 0, s.get('speed') or 0, s.get('load') or 0
+        cool = s.get('coolant')
+        if self.t0 is None:
+            self.t0 = t
+        if rpm > 400:
+            self.run_s += dt
+            if speed < 2:
+                self.idle_s += dt
+            if s.get('volts') is not None:
+                (self.start_volts if t - self.t0 < 60 else self.run_volts).append(s['volts'])
+        if cool is not None:
+            if self.cold_t is None and cool < 60:
+                self.cold_t = t
+            if self.cold_t is not None and self.warm_t is None and cool >= 80:
+                self.warm_t = t
+        if load > 85 and 1800 <= rpm <= 3200 and s.get('boost') is not None and s.get('target') is not None:
+            self.full_short.append(s['target'] - s['boost'])
+            self.full_s += dt
+        warm = cool is not None and cool >= 80
+        if warm and 80 <= speed <= 115 and load < 70:   # steady main-road / motorway cruising
+            self.cruise_cool.append(cool)
+            for k, lst in (('oil', self.cruise_oil), ('iat', self.cruise_iat)):
+                if s.get(k) is not None:
+                    lst.append(s[k])
+            if s.get('dpfDp') is not None:
+                self.cruise_dpf.append(s['dpfDp'] * 10)   # kPa -> mbar
+        if s.get('regen') is not None:
+            if s['regen'] and not self.regen_on:
+                self.regens += 1
+            if s['regen']:
+                self.regen_s += dt
+            self.regen_on = bool(s['regen'])
+
+    def summary(self):
+        f = self.full_short
+        return {
+            'h_boost_short_bar': _avg(f, 2),   # average shortfall of boost vs target at full load, 1800-3200 rpm
+            'h_boost_short_pct': round(100 * sum(1 for x in f if x > 0.2) / len(f)) if len(f) >= 10 else None,
+            'h_fullload_s': round(self.full_s),
+            'h_cruise_coolant': _avg(self.cruise_cool), 'h_cruise_oil': _avg(self.cruise_oil),
+            'h_cruise_iat': _avg(self.cruise_iat), 'h_cruise_dpf_mbar': _avg(self.cruise_dpf, 0),
+            'h_warmup_min': round((self.warm_t - self.cold_t) / 60, 1) if self.cold_t is not None and self.warm_t else None,
+            'h_start_volts': round(min(self.start_volts), 2) if self.start_volts else None,
+            'h_run_volts': _avg(self.run_volts, 2),
+            'h_idle_pct': round(100 * self.idle_s / self.run_s) if self.run_s > 60 else None,
+            'h_regens': self.regens, 'h_regen_min': round(self.regen_s / 60, 1),
+        }
+
+
 class Trips:
     def __init__(self, folder):
         self.dir = folder
@@ -38,7 +102,7 @@ class Trips:
         w = csv.writer(f)
         w.writerow(KEYS)
         self.cur = {'name': name, 'file': f, 'w': w, 'start': now, 'last_t': None, 'rows': 0, 'km': 0.0, 'fuel_l': 0.0,
-                    'max': {}, 'odo0': None, 'odo1': None, 'moving_s': 0.0}
+                    'max': {}, 'odo0': None, 'odo1': None, 'moving_s': 0.0, 'health': Health(), 'vin': vin}
         return name
 
     def add(self, s, t):
@@ -53,8 +117,9 @@ class Trips:
         c['rows'] += 1
         if c['rows'] % 50 == 0:
             c['file'].flush()
+        dt = min(t - c['last_t'], 5) if c['last_t'] is not None else 0
+        c['health'].add(s, t, dt)
         if c['last_t'] is not None:
-            dt = min(t - c['last_t'], 5)
             c['km'] += (s.get('speed') or 0) * dt / 3600
             c['fuel_l'] += (s.get('fuelRate') or 0) * dt / 3600
             if (s.get('speed') or 0) > 2:
@@ -102,6 +167,8 @@ class Trips:
             'fuel_litres': round(c['fuel_l'], 1) if c['fuel_l'] > 0.05 else None,
             'mpg': round(mi / (c['fuel_l'] / 4.54609), 1) if c['fuel_l'] > 0.2 else None,
         }
+        summary.update(c['health'].summary())
+        summary['vin6'] = c['vin'][-6:] if c['vin'] else ''
         summary.update(extra or {})
         summary['headline'] = f"{c['start']:%d %b %H:%M} · {mi:.1f} mi · {mins:.0f} min" + (f" · {summary['mpg']} mpg" if summary['mpg'] else '')
         trips = [summary] + self.list()

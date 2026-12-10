@@ -1,3 +1,9 @@
+## 0.3.0
+- Each trip now records like-for-like health numbers for week-to-week comparison: boost shortfall at full load,
+  cruising coolant/oil/intake/DPF readings, warm-up time, battery voltage at start and while running, idling %,
+  DPF regens. They appear in Last trip and as columns in the Google Drive trip log.
+- Google Drive script version 2: adds those columns and emails the weekly van report.
+
 ## 0.2.0
 - Finished trips can be sent automatically to Google Drive (CSV + a trip-log spreadsheet) or a private GitHub
   repository. Trips that end without internet are queued and sent later.

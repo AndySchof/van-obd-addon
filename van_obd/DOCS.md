@@ -48,6 +48,17 @@ It uses a small script that runs in your own Google account, so the add-on never
 "Anyone" only means the address accepts uploads; without the matching password the script refuses them.
 If you edit the script later, use **Deploy → Manage deployments → edit → New version** so the URL stays the same.
 
+### Weekly report by email
+
+A weekly Claude check (set up separately) reads the **Van trip log** sheet and saves a **Van report …** file in
+your Drive; the script emails it to you and files it in **Van trips → Reports**. To switch the emailing on:
+
+1. Open your script at <https://script.google.com>.
+2. Replace everything with the latest `extras/drive-upload.gs` and put your own password back on the `KEY` line. Save.
+3. In the bar at the top, pick **setup** in the drop-down next to **Debug**, then click **Run**. Allow the
+   new permissions (Google asks again because it can now send email as you).
+4. **Deploy → Manage deployments** → pencil icon → *Version:* **New version** → **Deploy** (keeps the same URL).
+
 ### GitHub (`upload: github`)
 
 Each trip is committed to a repository as `trips/2026-12/van-trip-….csv`. **Use a private repository** – the

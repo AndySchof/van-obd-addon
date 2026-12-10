@@ -1,14 +1,18 @@
 /**
- * Van OBD → Google Drive.
- * Saves each trip CSV the add-on sends into a "Van trips" folder in your Drive, and adds a row to the
- * "Van trip log" sheet in that folder (date, miles, minutes, mpg, maximum boost/temperatures, EGR, fault codes).
+ * Van OBD → Google Drive (version 2).
+ * - Saves each trip CSV the add-on sends into a "Van trips" folder in your Drive.
+ * - Adds a row to the "Van trip log" spreadsheet in that folder (one row per trip).
+ * - Emails you the weekly van health report: any file whose name starts "Van report" that appears in your
+ *   Drive (the weekly Claude check writes it) is emailed to you, then moved into "Van trips/Reports".
  *
- * Set up once (about 3 minutes) – see the add-on's Documentation tab, "Send trips to Google Drive".
- * Change KEY below to any long password and put the same text in the add-on's drive_key option.
+ * Set up: see the add-on's Documentation tab, "Send trips to Google Drive" and "Weekly report by email".
+ * Change KEY below to the same password as the add-on's drive_key option.
+ * After pasting, run the "setup" function once (Run button) so the email check starts.
  */
 const KEY = 'change-me-to-a-long-random-password';
 const FOLDER = 'Van trips';
 const SHEET = 'Van trip log';
+const REPORTS = 'Reports';
 
 function doPost(e) {
   try {
@@ -31,17 +35,28 @@ function doGet() {
   return reply({ ok: true, message: 'Van OBD upload script is running.' });
 }
 
-function getFolder_(name) {
-  const it = DriveApp.getFoldersByName(name);
-  return it.hasNext() ? it.next() : DriveApp.createFolder(name);
+function getFolder_(name, parent) {
+  const it = parent ? parent.getFoldersByName(name) : DriveApp.getFoldersByName(name);
+  if (it.hasNext()) return it.next();
+  return parent ? parent.createFolder(name) : DriveApp.createFolder(name);
 }
 
-const COLS = [
-  ['Start', 'start'], ['Miles', 'miles'], ['Minutes', 'minutes'], ['Avg mph', 'avg_mph'], ['Max mph', 'max_mph'],
-  ['MPG', 'mpg'], ['Fuel (L)', 'fuel_litres'], ['Max rpm', 'max_rpm'], ['Max boost (bar)', 'max_boost_bar'],
-  ['Max coolant °C', 'max_coolant'], ['Max oil °C', 'max_oil'], ['Max hp', 'max_power_hp'],
-  ['EGR', 'egr_verdict'], ['Stored codes', 'codes_stored'], ['Pending codes', 'codes_pending'],
-];
+// Column headings for the summary fields the add-on sends. Anything new the add-on adds later gets its own
+// column automatically (headed with its field name), so the sheet never needs setting up again.
+const LABELS = {
+  start: 'Start', vin6: 'Van (VIN end)', miles: 'Miles', minutes: 'Minutes', avg_mph: 'Avg mph', max_mph: 'Max mph',
+  mpg: 'MPG', fuel_litres: 'Fuel (L)', max_rpm: 'Max rpm', max_boost_bar: 'Max boost (bar)',
+  max_coolant: 'Max coolant °C', max_oil: 'Max oil °C', max_power_hp: 'Max hp',
+  h_boost_short_bar: 'Full-load boost shortfall (bar)', h_boost_short_pct: 'Full-load boost short (% of time)',
+  h_fullload_s: 'Full-load time (s)', h_cruise_coolant: 'Cruise coolant °C', h_cruise_oil: 'Cruise oil °C',
+  h_cruise_iat: 'Cruise intake air °C', h_cruise_dpf_mbar: 'Cruise DPF pressure (mbar)', h_warmup_min: 'Warm-up (min)',
+  h_start_volts: 'Start volts (lowest)', h_run_volts: 'Running volts', h_idle_pct: 'Idling %',
+  h_regens: 'DPF regens', h_regen_min: 'DPF regen (min)',
+  egr_verdict: 'EGR', egr_flow_pct: 'EGR flow %', egr_asked_pct: 'EGR asked %', egr_valve_gap: 'EGR valve gap',
+  egr_response_s: 'EGR response (s)', egr_slow_moves: 'EGR slow moves',
+  codes_stored: 'Stored codes', codes_pending: 'Pending codes', file: 'File',
+};
+const SKIP = { headline: 1, uploaded: 1 };
 
 function logTrip_(folder, s, url) {
   const files = folder.getFilesByName(SHEET);
@@ -51,14 +66,52 @@ function logTrip_(folder, s, url) {
   } else {
     ss = SpreadsheetApp.create(SHEET);
     DriveApp.getFileById(ss.getId()).moveTo(folder);
-    ss.getSheets()[0].appendRow(COLS.map(c => c[0]).concat(['CSV']));
-    ss.getSheets()[0].setFrozenRows(1);
   }
-  const row = COLS.map(c => {
-    const v = s[c[1]];
-    return Array.isArray(v) ? v.join(' ') : (v === null || v === undefined ? '' : v);
+  const sh = ss.getSheets()[0];
+  let head = sh.getLastColumn() ? sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0] : [];
+  const want = Object.keys(LABELS).filter(k => k in s).concat(Object.keys(s).filter(k => !(k in LABELS) && !SKIP[k]));
+  want.map(k => LABELS[k] || k).concat(['CSV']).forEach(h => {
+    if (head.indexOf(h) < 0) { head.push(h); sh.getRange(1, head.length).setValue(h); }
   });
-  ss.getSheets()[0].appendRow(row.concat([url]));
+  sh.setFrozenRows(1);
+  const byLabel = {};
+  Object.keys(s).forEach(k => {
+    const v = s[k];
+    byLabel[LABELS[k] || k] = Array.isArray(v) ? v.join(' ') : (v === null || v === undefined ? '' : v);
+  });
+  byLabel['CSV'] = url;
+  sh.appendRow(head.map(h => (h in byLabel ? byLabel[h] : '')));
+}
+
+// ----- Weekly report email -----
+function emailReports() {
+  const reports = getFolder_(REPORTS, getFolder_(FOLDER));
+  const it = DriveApp.searchFiles("title contains 'Van report' and trashed = false");
+  const me = Session.getEffectiveUser().getEmail();
+  while (it.hasNext()) {
+    const f = it.next();
+    if (f.getDescription() === 'emailed') continue;
+    const type = f.getMimeType();
+    let html;
+    if (type === MimeType.GOOGLE_DOCS) {
+      html = UrlFetchApp.fetch('https://docs.google.com/feeds/download/documents/export/Export?exportFormat=html&id=' + f.getId(),
+        { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } }).getContentText();
+    } else {
+      const text = f.getBlob().getDataAsString();
+      html = type === 'text/html' || /<\w+[^>]*>/.test(text) ? text : '<pre style="font:14px sans-serif;white-space:pre-wrap">' + text + '</pre>';
+    }
+    MailApp.sendEmail({ to: me, subject: f.getName().replace(/\.(html|md|txt)$/, ''), htmlBody: html + '<p><a href="' + f.getUrl() + '">Open in Google Drive</a></p>' });
+    f.setDescription('emailed');
+    try { f.moveTo(reports); } catch (err) { /* leave it where it is */ }
+  }
+}
+
+// Run once from the editor (choose "setup" next to Debug, then Run). Checks for new reports every 15 minutes.
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'emailReports') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('emailReports').timeBased().everyMinutes(15).create();
+  getFolder_(REPORTS, getFolder_(FOLDER));
+  emailReports();
 }
 
 function reply(o) {
