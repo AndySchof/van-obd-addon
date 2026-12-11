@@ -196,7 +196,8 @@ class App:
                     self.say(str(e))
                 quiet += 1
             except Exception as e:
-                self.say(f'Adapter problem: {e}')
+                log.exception('Adapter problem')   # full detail in the add-on's Log tab
+                self.say(f'Adapter problem: {e or type(e).__name__} – reconnecting.')
             finally:
                 self.set_connected(False)
                 await link.close()

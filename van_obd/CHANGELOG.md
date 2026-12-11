@@ -1,3 +1,8 @@
+## 0.3.3
+- Bluetooth: if a session fails part-way (for example while first talking to the van), the Pi now makes sure it
+  lets go of the adapter, so it can be found again on the next drive instead of staying invisible.
+- The log now says what the adapter problem was, instead of a blank message.
+
 ## 0.3.2
 - Bluetooth: lets go of the adapter properly when the add-on stops or updates, and if a leftover connection is
   hiding the adapter, drops it and searches again (previously the adapter needed unplugging after an update).

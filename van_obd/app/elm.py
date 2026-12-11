@@ -122,9 +122,15 @@ class BleLink:
     async def close(self):
         try:
             if self.client:
-                await self.client.disconnect()
+                await asyncio.wait_for(self.client.disconnect(), 10)
         except Exception:
             pass
+        if self.client:   # after a failed session, make sure BlueZ really let go, or the adapter stays invisible
+            try:
+                await asyncio.wait_for(self._release_stale(), 15)
+            except Exception:
+                pass
+        self.client = None
 
 
 # ---------- USB (vLinker FS and other USB adapters) ----------
