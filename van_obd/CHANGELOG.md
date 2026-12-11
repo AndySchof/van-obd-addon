@@ -1,3 +1,7 @@
+## 0.3.2
+- Bluetooth: lets go of the adapter properly when the add-on stops or updates, and if a leftover connection is
+  hiding the adapter, drops it and searches again (previously the adapter needed unplugging after an update).
+
 ## 0.3.1
 - Fix: no turbo boost on engines that list the detailed boost reading (PID 70) but leave actual boost empty.
   The add-on now checks what each reading really delivers and falls back to manifold pressure (87, then 0B).

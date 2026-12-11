@@ -7,11 +7,15 @@ import asyncio
 import math
 import random
 import re
+import logging
 import time
 
 def hex_bytes(s):
     s = re.sub(r'[^0-9A-Fa-f]', '', s)
     return [int(s[i:i + 2], 16) for i in range(0, len(s) - 1, 2)]
+
+
+log = logging.getLogger('van_obd')
 
 
 class LinkError(Exception):
@@ -31,14 +35,10 @@ class BleLink:
         self.event = asyncio.Event()
 
     async def open(self):
-        from bleak import BleakClient, BleakScanner
-        dev = None
-        if re.fullmatch(r'([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', self.want):
-            dev = await BleakScanner.find_device_by_address(self.want, timeout=15)
-        else:
-            want = self.want.lower()
-            dev = await BleakScanner.find_device_by_filter(
-                lambda d, ad: bool(d.name) and (want in d.name.lower() if want else bool(self.NAMES.search(d.name))), timeout=15)
+        from bleak import BleakClient
+        dev = await self._find()
+        if not dev and await self._release_stale():   # a connection left over from before a restart hides it
+            dev = await self._find()
         if not dev:
             raise LinkError('Bluetooth adapter not found (van off, or out of range?)')
         self.name = f'{dev.name} ({dev.address})'
@@ -57,6 +57,46 @@ class BleLink:
         self.write_char = write
         self.with_response = 'write' in write.properties and 'write-without-response' not in write.properties
         await self.client.start_notify(notify, self._on_data)
+
+    def _wanted(self, name, address):
+        if re.fullmatch(r'([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', self.want):
+            return (address or '').upper() == self.want.upper()
+        if not name:
+            return False
+        return self.want.lower() in name.lower() if self.want else bool(self.NAMES.search(name))
+
+    async def _find(self):
+        from bleak import BleakScanner
+        return await BleakScanner.find_device_by_filter(lambda d, ad: self._wanted(d.name, d.address), timeout=15)
+
+    async def _release_stale(self):
+        """If the Pi's Bluetooth still holds a connection to the adapter (the add-on was restarted or updated while
+        connected), the adapter stops advertising and can't be found. Ask BlueZ to drop that connection."""
+        try:
+            from dbus_fast import BusType, Message
+            from dbus_fast.aio import MessageBus
+            bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+            try:
+                reply = await bus.call(Message(destination='org.bluez', path='/', interface='org.freedesktop.DBus.ObjectManager',
+                                               member='GetManagedObjects'))
+                dropped = False
+                for path, ifaces in reply.body[0].items():
+                    d = ifaces.get('org.bluez.Device1')
+                    if not d or not d.get('Connected') or not d['Connected'].value:
+                        continue
+                    name = d['Name'].value if 'Name' in d else (d['Alias'].value if 'Alias' in d else '')
+                    if self._wanted(name, d['Address'].value if 'Address' in d else ''):
+                        await bus.call(Message(destination='org.bluez', path=path, interface='org.bluez.Device1', member='Disconnect'))
+                        log.info('Released a leftover Bluetooth connection to %s', name)
+                        dropped = True
+                if dropped:
+                    await asyncio.sleep(3)   # give the adapter a moment to start advertising again
+                return dropped
+            finally:
+                bus.disconnect()
+        except Exception as e:
+            log.info('Could not check for a leftover Bluetooth connection: %s', e)
+            return False
 
     def _on_data(self, _, data):
         self.buf += data.decode('latin-1')

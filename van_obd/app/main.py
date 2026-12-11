@@ -58,6 +58,7 @@ class App:
         self.logs = deque(maxlen=200)
         self.clients = set()
         self.engine = None
+        self.link = None
         self.connected = False
         self.want_record = False
         self.codes_wanted = False
@@ -181,7 +182,7 @@ class App:
     async def run_adapter(self):
         quiet = 0
         while True:
-            link = self.make_link()
+            link = self.link = self.make_link()
             try:
                 await link.open()
                 self.say(f'Adapter found: {getattr(link, "name", "")}')
@@ -298,6 +299,21 @@ class App:
         await runner.setup()
         await web.TCPSite(runner, '0.0.0.0', int(os.environ.get('VAN_PORT', 8099))).start()
         self.say(f"Van OBD started ({self.opts['connection']} connection). Trips are saved in {SHARE}.")
+        import signal
+        def stop():
+            async def bye():
+                try:
+                    if self.link:
+                        await asyncio.wait_for(self.link.close(), 5)   # let the adapter go, so it's found after a restart
+                except Exception:
+                    pass
+                if self.trips.cur:
+                    self.trips.cur['file'].flush()
+                self.ha.close()
+                os._exit(0)
+            self.loop.create_task(bye())
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            self.loop.add_signal_handler(sig, stop)
         self.loop.create_task(self.run_uploads())
         await self.run_adapter()
 
