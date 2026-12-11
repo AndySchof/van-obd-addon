@@ -1,3 +1,7 @@
+## 0.3.1
+- Fix: no turbo boost on engines that list the detailed boost reading (PID 70) but leave actual boost empty.
+  The add-on now checks what each reading really delivers and falls back to manifold pressure (87, then 0B).
+
 ## 0.3.0
 - Each trip now records like-for-like health numbers for week-to-week comparison: boost shortfall at full load,
   cruising coolant/oil/intake/DPF readings, warm-up time, battery voltage at start and while running, idling %,

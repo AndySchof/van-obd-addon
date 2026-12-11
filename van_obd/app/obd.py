@@ -48,6 +48,10 @@ PIDS = {
     '85': (6, lambda d: {'adblue': d[5] * 100 / 255}),
     '8B': (3, lambda d: {**_when(d[0] & 1, {'regen': d[1] & 1}), **_when(d[0] & 0x10, {'regenPct': d[2] * 100 / 255})}),
 }
+# The preferred source for a value, and what to fall back to if it turns out empty on this engine
+# (some engines list PID 70 as supported but never fill in actual boost).
+PROVIDES = {'70': 'boostAct', '87': 'map', '10': 'maf'}
+FALLBACK = {'70': ['87', '0B'], '87': ['0B'], '10': ['66']}
 FAST = ['0C', '70', '87', '0B', '0D', '04', '69', '2C', '2D', '10', '66']
 BASES = ['00', '20', '40', '60', '80', 'A0', 'C0']
 
@@ -202,12 +206,30 @@ class Engine:
 
     def _plan(self, mine):
         better = lambda p: (p == '0B' and ('87' in mine or '70' in mine)) or (p == '87' and '70' in mine) or (p == '66' and '10' in mine)
+        self.mine = mine
+        self.tries, self.works, self.checked = {}, set(), set()
         self.fast = [p for p in FAST if p in mine and not better(p) and not (p in ('2C', '2D') and '69' in mine)]
         self.slow = [p for p in mine if p not in self.fast and not better(p) and p != '01']
         if '42' not in mine:
             self.slow.append('RV')
         self.slow += self.extras
         self.si, self.last_rv = 0, 0
+
+    def _fall_back(self, pid):
+        """pid never delivered its main value: also read the next best source (keeping pid if it gives anything else,
+        e.g. PID 70's boost target)."""
+        self.checked.add(pid)
+        alt = next((a for a in FALLBACK.get(pid, []) if a in self.mine and a not in self.fast), None)
+        keep = pid == '70' and self.state.get('boostCmd') is not None
+        if not keep and pid in self.fast:
+            self.fast.remove(pid)
+        if alt:
+            self.fast.insert(1, alt)
+            if alt in self.slow:
+                self.slow.remove(alt)
+            self.log(f"Reading {pid} doesn't give {PROVIDES[pid]} on this engine – using {alt} instead.")
+        else:
+            self.log(f"Reading {pid} doesn't give {PROVIDES[pid]} on this engine, and there's no other source for it.")
 
     # ----- polling -----
     async def cycle(self):
@@ -233,8 +255,17 @@ class Engine:
                 pid = p
                 d = self.parse01(await self.link.send('01' + pid + self.sfx, 1), pid)
             if d and len(d) >= PIDS[pid][0]:
-                self.accept(PIDS[pid][1](d))
+                vals = PIDS[pid][1](d)
+                self.accept(vals)
                 got += 1
+                if PROVIDES.get(pid) in vals:
+                    self.works.add(pid)
+            elif d and pid in PROVIDES and pid not in self.tries:
+                self.log(f'Reading {pid} answered with fewer bytes than expected: ' + ' '.join('%02X' % b for b in d))
+            if pid in PROVIDES and not isinstance(p, tuple):
+                self.tries[pid] = self.tries.get(pid, 0) + 1
+                if self.tries[pid] >= 15 and pid not in self.works and pid not in self.checked:
+                    self._fall_back(pid)
         self.derive()
         return got
 

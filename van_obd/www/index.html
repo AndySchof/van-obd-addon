@@ -470,6 +470,16 @@ async function poll(mine) {
 	const fast = FAST.filter(p => mine.includes(p) && !better(p) && !(['2C', '2D'].includes(p) && mine.includes('69')));
 	const slow = mine.filter(p => !fast.includes(p) && !better(p) && p !== '01');
 	let si = 0, n = 0, tRate = performance.now(), lastV = 0;
+	// Some engines list 70 as supported but never fill in actual boost: after 15 tries, fall back to 87, then 0B.
+	const PROVIDES = { '70': 'boostAct', '87': 'map', '10': 'maf' }, FALLBACK = { '70': ['87', '0B'], '87': ['0B'], '10': ['66'] };
+	const tries = {}, works = new Set(), checked = new Set();
+	const fallBack = pid => {
+		checked.add(pid);
+		const alt = (FALLBACK[pid] || []).find(a => mine.includes(a) && !fast.includes(a));
+		if (!(pid === '70' && state.boostCmd != null) && fast.includes(pid)) fast.splice(fast.indexOf(pid), 1);
+		if (alt) { fast.splice(1, 0, alt); if (slow.includes(alt)) slow.splice(slow.indexOf(alt), 1); }
+		log(`Reading ${pid} doesn't give ${PROVIDES[pid]} on this engine` + (alt ? ` – using ${alt} instead.` : ', and there\'s no other source for it.'));
+	};
 	if (!mine.includes('42')) slow.push('RV');
 	for (const x of extras) slow.push(x);   // e.g. the gear, from the gearbox unit
 	while (running) {
@@ -489,7 +499,9 @@ async function poll(mine) {
 				continue;
 			}
 			const d = parse01(await link.send('01' + p + sfx, 1000), p); // trailing "1": stop after the first answer (faster)
-			if (d && d.length >= PID[p].n) accept(PID[p].f(d));
+			if (d && d.length >= PID[p].n) { const vals = PID[p].f(d); accept(vals); if (PROVIDES[p] in vals) works.add(p); }
+			else if (d && PROVIDES[p] && !tries[p]) log(`Reading ${p} answered with fewer bytes than expected: ` + d.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' '));
+			if (PROVIDES[p] && (tries[p] = (tries[p] || 0) + 1) >= 15 && !works.has(p) && !checked.has(p)) fallBack(p);
 			n++;
 		}
 		derive();
