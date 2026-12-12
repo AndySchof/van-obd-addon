@@ -70,7 +70,8 @@ body.hub .nohub, body.hub #rate { display: none; } body.hub:not(.replaying) #btn
 	<span id="status" class="pill">Not connected</span>
 	<span id="rate" class="pill">–</span>
 	<span class="spacer"></span>
-	<button id="btnConnect" class="primary nohub">Connect adapter</button>
+	<button id="btnConnect" class="primary nohub">Connect USB</button>
+	<button id="btnBle" class="primary nohub">Connect Bluetooth</button>
 	<button id="btnDemo" class="nohub">Demo</button>
 	<button id="btnStop" disabled>Stop</button>
 	<button id="btnRec" disabled>● Record</button>
@@ -111,7 +112,7 @@ body.hub .nohub, body.hub #rate { display: none; } body.hub:not(.replaying) #btn
 	<section class="card codes" id="codesCard" hidden><h2>Fault codes</h2><div id="codes"></div></section>
 	<section class="card"><h2>Connection log</h2><div id="log"></div>
 		<p class="help hubonly">This page comes from the van’s Pi. It reads the van whenever the engine’s running. <b>● Record</b> saves a trip on the Pi (it carries on if you close this page), and finished trips appear under <b>Trips</b> to replay or download. The same readings are in Home Assistant as “Van OBD” sensors.</p>
-		<p class="help nohub">Use Chrome or Edge (Safari can’t talk to USB adapters). Plug the adapter into the van, turn the ignition on, then press <b>Connect adapter</b> and pick it from the list. Don’t watch this while driving – press <b>Record</b> and look at the file afterwards.</p>
+		<p class="help nohub">Use Chrome or Edge (not Safari, and not on iPhone or iPad). Plug the adapter into the van’s OBD socket and turn the ignition on. For a USB adapter press <b>Connect USB</b>; for a Bluetooth one press <b>Connect Bluetooth</b> (no pairing in your phone’s settings needed, and close the adapter’s own app first). Then pick the adapter from the list. Don’t watch this while driving – press <b>Record</b> and look at the file afterwards.</p>
 		<p class="help" id="videoHelp"><b>Video:</b> press <b>🎥 Record video</b>, choose this tab, and the gauges and charts are saved as a video when you stop. Easiest after a drive: <b>Replay CSV</b> plays a saved log back through the gauges (at 1× to 8×), and you can video that.</p></section>
 </main>
 <script>
@@ -234,6 +235,60 @@ class SerialElm {
 	}
 	async close() {
 		try { this.reader.cancel(); this.reader.releaseLock(); this.writer.releaseLock(); await this.port.close(); } catch (e) {}
+	}
+}
+
+// ---------- Bluetooth LE link (vLinker MC+, OBDLink CX, Vgate iCar and other BLE adapters) ----------
+// Chrome/Edge on Android, Windows, Mac and ChromeOS. Each make of adapter uses its own service IDs, so ask for the
+// common ones, then use the first service that has one characteristic to write commands and one that notifies replies.
+const BLE_SERVICES = [0xfff0, 0xffe0, 0x18f0, 0xffb0, 0xae30, 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '0000fff0-0000-1000-8000-00805f9b34fb'];
+class BleElm {
+	async open() {
+		this.dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BLE_SERVICES });
+		this.name = this.dev.name || 'Bluetooth adapter';
+		this.dev.addEventListener('gattserverdisconnected', () => { this.gone = true; log('Bluetooth adapter disconnected.'); });
+		const server = await this.dev.gatt.connect();
+		let services = [];
+		try { services = await server.getPrimaryServices(); } catch (e) {}
+		for (const svc of services) {
+			if (/^0000180[0-9a-f]-/.test(svc.uuid)) continue;              // skip the standard info services
+			const chars = await svc.getCharacteristics();
+			const n = chars.find(c => c.properties.notify || c.properties.indicate);
+			const w = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
+			if (n && w) { this.rx = n; this.tx = w; break; }
+		}
+		if (!this.rx) { server.disconnect(); throw new Error('connected, but this adapter has no serial service I recognise'); }
+		this.buf = ''; this.waiting = null; this.dec = new TextDecoder('latin1');
+		this.rx.addEventListener('characteristicvaluechanged', e => {
+			this.buf += this.dec.decode(e.target.value);
+			if (this.waiting && this.buf.includes('>')) {
+				const out = this.buf.slice(0, this.buf.indexOf('>')); this.buf = this.buf.slice(this.buf.indexOf('>') + 1);
+				const w = this.waiting; this.waiting = null; w(out);
+			}
+		});
+		await this.rx.startNotifications();
+		log('Bluetooth adapter: ' + this.name);
+	}
+	async send(cmd, ms = 3000) {
+		if (this.gone) return 'TIMEOUT';
+		if (this.late) { await new Promise(r => setTimeout(r, 250)); this.late = false; }
+		this.buf = '';
+		return new Promise(async res => {
+			const t = setTimeout(() => { this.waiting = null; this.late = true; res('TIMEOUT'); }, ms);
+			this.waiting = s => { clearTimeout(t); res(s); };
+			const data = new TextEncoder().encode(cmd + '\r');
+			try {
+				for (let i = 0; i < data.length; i += 20) {                  // small chunks suit every BLE adapter
+					const part = data.slice(i, i + 20);
+					if (this.tx.properties.writeWithoutResponse) await this.tx.writeValueWithoutResponse(part);
+					else await this.tx.writeValueWithResponse(part);
+				}
+			} catch (e) { clearTimeout(t); this.waiting = null; res('TIMEOUT'); }
+		});
+	}
+	async close() {
+		try { await this.rx.stopNotifications(); } catch (e) {}
+		try { this.dev.gatt.disconnect(); } catch (e) {}
 	}
 }
 
@@ -399,7 +454,7 @@ async function discover() {
 }
 
 async function start(kind) {
-	link = kind === 'demo' ? new SimElm() : new SerialElm();
+	link = kind === 'demo' ? new SimElm() : kind === 'ble' ? new BleElm() : new SerialElm();
 	try { await link.open(); } catch (e) { log('Could not open the adapter: ' + e.message); link = null; return; }
 	setStatus(kind === 'demo' ? 'Demo van' : 'Connecting…', kind === 'demo');
 	useHdr = false; ecu = null; sfx = '1'; extras = []; vin = ''; ready = null;
@@ -440,7 +495,7 @@ async function start(kind) {
 	if (supported.has('01')) { ready = readiness(parse01(await link.send('0101' + sfx, 2000), '01')); if (ready) log(ready.summary); }
 	setStatus(kind === 'demo' ? 'Demo van' : 'Live', true);
 	['btnStop', 'btnRec', 'btnCodes'].forEach(id => byId(id).disabled = false);
-	['btnConnect', 'btnDemo', 'btnReplay'].forEach(id => byId(id).disabled = true);
+	['btnConnect', 'btnBle', 'btnDemo', 'btnReplay'].forEach(id => byId(id).disabled = true);
 	running = true;
 	resetAnalysis();
 	if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => wake = w).catch(() => {});
@@ -649,7 +704,7 @@ function stop() {
 	ignored = 0;
 	setStatus('Not connected', false);
 	['btnStop', 'btnRec', 'btnCodes'].forEach(id => byId(id).disabled = true);
-	['btnConnect', 'btnDemo', 'btnReplay'].forEach(id => byId(id).disabled = false);
+	['btnConnect', 'btnBle', 'btnDemo', 'btnReplay'].forEach(id => byId(id).disabled = false);
 	if (recording) toggleRec();
 }
 
@@ -753,7 +808,7 @@ async function startReplay(file) {
 	}, 40) };
 	log(`Replaying ${file.name}: ${data.length} readings, ${Math.round(data.at(-1).t - data[0].t)} s.`);
 	['btnStop'].forEach(id => byId(id).disabled = false);
-	['btnConnect', 'btnDemo', 'btnReplay', 'btnRec'].forEach(id => byId(id).disabled = true);
+	['btnConnect', 'btnBle', 'btnDemo', 'btnReplay', 'btnRec'].forEach(id => byId(id).disabled = true);
 }
 function stopReplay() {
 	clearInterval(replay.timer); replay = null;
@@ -764,7 +819,7 @@ function stopReplay() {
 	byId('rate').textContent = '–';
 	setStatus('Not connected', false);
 	byId('btnStop').disabled = true;
-	['btnConnect', 'btnDemo', 'btnReplay'].forEach(id => byId(id).disabled = false);
+	['btnConnect', 'btnBle', 'btnDemo', 'btnReplay'].forEach(id => byId(id).disabled = false);
 	if (hub) { state = {}; hist.length = 0; resetAnalysis(); hubStatus(hub.status); }
 }
 
@@ -870,6 +925,10 @@ byId('btnConnect').onclick = () => {
 	if (!('serial' in navigator)) { log('This browser can’t use USB adapters. Open this page in Chrome or Edge.'); alert('Please open this page in Chrome or Edge – Safari can’t talk to USB adapters.'); return; }
 	start('serial');
 };
+byId('btnBle').onclick = () => {
+	if (!navigator.bluetooth) { log('This browser can’t use Bluetooth adapters. Use Chrome or Edge on Android, Windows, Mac or a Chromebook (iPhones and iPads can’t).'); alert('Bluetooth adapters need Chrome or Edge on Android, Windows, Mac or a Chromebook. iPhones and iPads can’t do this.'); return; }
+	start('ble');
+};
 byId('btnDemo').onclick = () => start('demo');
 byId('btnStop').onclick = stop;
 byId('btnRec').onclick = toggleRec;
@@ -947,7 +1006,7 @@ async function tryHub() {
 // Phones and tablets (iPhone especially) can’t record the screen from a web page.
 if (!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)) { byId('btnVideo').hidden = true; byId('videoHelp').hidden = true; }
 draw();
-tryHub().then(on => { if (!on) log('Ready. Press Demo to try it with a simulated van, or Connect adapter.'); });
+tryHub().then(on => { if (!on) log('Ready. Press Demo to try it with a simulated van, or Connect USB / Connect Bluetooth.'); });
 </script>
 </body>
 </html>
