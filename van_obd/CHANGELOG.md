@@ -1,3 +1,8 @@
+## 0.3.4
+- Trip health figures: "warm" now means 70 °C+ (was 80 °C), so cruising figures fill in on vans whose engine runs
+  cooler. New: full-load boost average and peak (for vans that do not report a boost target) and the highest
+  coolant temperature while driving.
+
 ## 0.3.3
 - Bluetooth: if a session fails part-way (for example while first talking to the van), the Pi now makes sure it
   lets go of the adapter, so it can be found again on the next drive instead of staying invisible.

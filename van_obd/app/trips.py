@@ -9,16 +9,19 @@ KEYS = ['time', 'rpm', 'speed', 'load', 'boost', 'target', 'map', 'baro', 'maf',
         'gear', 'torque', 'power', 'torquePct', 'torqueDemand', 'torqueRef', 'fuelRate', 'mpg', 'adblue', 'regen', 'regenPct', 'odo']
 
 
+WARM = 70   # °C counted as 'warm' for like-for-like figures (this van's engine runs at 76-79 °C, so 80 was never reached)
+
+
 def _avg(xs, dp=1):
     return round(sum(xs) / len(xs), dp) if len(xs) >= 10 else None
 
 
 class Health:
     """Like-for-like numbers per trip, so trips can be compared week to week: each is only measured in the same
-    conditions (full load in the mid-range, steady cruising when warm, the first seconds after starting)."""
+    conditions (full load in the mid-range, steady cruising once warm (70 °C+), the first seconds after starting)."""
     def __init__(self):
-        self.full_short, self.cruise_cool, self.cruise_oil, self.cruise_dpf, self.cruise_iat = [], [], [], [], []
-        self.run_volts, self.start_volts = [], []
+        self.full_short, self.full_boost, self.cruise_cool, self.cruise_oil, self.cruise_dpf, self.cruise_iat = [], [], [], [], [], []
+        self.run_volts, self.start_volts, self.cool_drive = [], [], []
         self.cold_t = self.warm_t = None
         self.regen_on, self.regens, self.regen_s, self.idle_s, self.run_s, self.full_s = False, 0, 0.0, 0.0, 0.0, 0.0
         self.t0 = None
@@ -37,12 +40,16 @@ class Health:
         if cool is not None:
             if self.cold_t is None and cool < 60:
                 self.cold_t = t
-            if self.cold_t is not None and self.warm_t is None and cool >= 80:
+            if self.cold_t is not None and self.warm_t is None and cool >= WARM:
                 self.warm_t = t
-        if load > 85 and 1800 <= rpm <= 3200 and s.get('boost') is not None and s.get('target') is not None:
-            self.full_short.append(s['target'] - s['boost'])
+        if load > 85 and 1800 <= rpm <= 3200 and s.get('boost') is not None:
+            self.full_boost.append(s['boost'])   # vans that don't report a target: compare actual boost trip to trip
             self.full_s += dt
-        warm = cool is not None and cool >= 80
+            if s.get('target') is not None:
+                self.full_short.append(s['target'] - s['boost'])
+        if cool is not None and speed > 30:
+            self.cool_drive.append(cool)
+        warm = cool is not None and cool >= WARM
         if warm and 80 <= speed <= 115 and load < 70:   # steady main-road / motorway cruising
             self.cruise_cool.append(cool)
             for k, lst in (('oil', self.cruise_oil), ('iat', self.cruise_iat)):
@@ -63,6 +70,9 @@ class Health:
             'h_boost_short_bar': _avg(f, 2),   # average shortfall of boost vs target at full load, 1800-3200 rpm
             'h_boost_short_pct': round(100 * sum(1 for x in f if x > 0.2) / len(f)) if len(f) >= 10 else None,
             'h_fullload_s': round(self.full_s),
+            'h_fullload_boost_bar': _avg(self.full_boost, 2),   # average boost at full load, 1800-3200 rpm
+            'h_fullload_boost_max': round(max(self.full_boost), 2) if len(self.full_boost) >= 10 else None,
+            'h_max_coolant_drive': round(max(self.cool_drive)) if self.cool_drive else None,
             'h_cruise_coolant': _avg(self.cruise_cool), 'h_cruise_oil': _avg(self.cruise_oil),
             'h_cruise_iat': _avg(self.cruise_iat), 'h_cruise_dpf_mbar': _avg(self.cruise_dpf, 0),
             'h_warmup_min': round((self.warm_t - self.cold_t) / 60, 1) if self.cold_t is not None and self.warm_t else None,
