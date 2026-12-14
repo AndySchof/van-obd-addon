@@ -135,6 +135,7 @@ class Trips:
             if (s.get('speed') or 0) > 2:
                 c['moving_s'] += dt
         c['last_t'] = t
+        c['end'] = datetime.now()
         for k in ('speed', 'rpm', 'boost', 'coolant', 'oil', 'egrTemp', 'power', 'torque'):
             if s.get(k) is not None:
                 c['max'][k] = max(c['max'].get(k, s[k]), s[k])
@@ -163,7 +164,7 @@ class Trips:
             return None
         km = (c['odo1'] - c['odo0']) if c['odo0'] is not None and c['odo1'] and c['odo1'] > c['odo0'] else c['km']
         mi = km * 0.621371
-        mins = (datetime.now() - c['start']).total_seconds() / 60
+        mins = (c.get('end', datetime.now()) - c['start']).total_seconds() / 60   # to the last reading, not the 10-min wait after
         mx = c['max']
         summary = {
             'file': c['name'], 'start': c['start'].isoformat(timespec='minutes'), 'minutes': round(mins, 1), 'miles': round(mi, 1),

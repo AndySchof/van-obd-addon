@@ -1,3 +1,13 @@
+## 0.3.5
+- Bluetooth recovery: if a connection attempt fails part-way, the Pi now forgets the adapter and, if it then
+  vanishes or keeps failing (3 tries), switches its own Bluetooth off and on again. Previously a half-finished
+  connection could leave the adapter hidden until it was unplugged (13–14 Dec). If it isn't seen for 5 minutes
+  the Pi's Bluetooth is also restarted (then at most every 30 minutes while the van is parked).
+- An adapter that connects but doesn't answer gets a second reset (ATWS, ATZ) before giving up.
+- Trip length now ends at the last reading, not after the 10-minute wait for the van to come back.
+- Google Drive script version 3: a trip sent again updates its row in "Van trip log" instead of adding another;
+  "removeDuplicateTrips" tidies rows already repeated. Paste the new script to get this.
+
 ## 0.3.4
 - Trip health figures: "warm" now means 70 °C+ (was 80 °C), so cruising figures fill in on vans whose engine runs
   cooler. New: full-load boost average and peak (for vans that do not report a boost target) and the highest

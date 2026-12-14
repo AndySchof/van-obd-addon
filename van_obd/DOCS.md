@@ -13,6 +13,12 @@ Reads the van's engine through an OBD adapter, puts the readings into Home Assis
 
 When the van is off the add-on waits and reconnects by itself when the engine starts.
 
+If Bluetooth gets stuck (the adapter is seen but won't connect, or disappears after a failed connection) the
+add-on forgets the adapter and restarts the Pi's Bluetooth by itself; the Log tab says "Restarting the Pi's
+Bluetooth" when it does. Only connect one thing to the adapter at a time: while a phone or tablet app is connected
+to it, the Pi can't see it. If the log keeps saying "not found" with the engine running, unplug the adapter for
+10 seconds – its own firmware has hung, which no software can reset.
+
 ## Recording trips
 
 - **Record trip** switch (or the ● Record button on the Van engine page) starts and stops a trip.

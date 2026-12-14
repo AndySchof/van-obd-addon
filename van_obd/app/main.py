@@ -10,7 +10,7 @@ from collections import deque
 
 from aiohttp import web
 
-from elm import BleLink, SerialLink, SimLink, LinkError
+from elm import BleLink, SerialLink, SimLink, LinkError, AdapterStuck, reset_bluetooth
 from obd import Engine
 from ha import HA, ha_values
 from trips import Trips
@@ -23,6 +23,8 @@ DATA = os.environ.get('VAN_DATA', '/data')
 SHARE = os.environ.get('VAN_TRIPS', '/share/van_obd')
 WWW = os.environ.get('VAN_WWW', '/www')
 GAP_CLOSE = 600   # a recording survives a stop of up to 10 minutes (fuel, shop); after that the trip is saved
+STUCK_RESET = 3   # Bluetooth: after this many tries where the adapter is seen but won't work, restart the Pi's Bluetooth
+UNSEEN_RESET = 300   # ...or after this long without seeing it at all (the first reset, then at most every 30 minutes)
 
 
 def load(path, default):
@@ -180,30 +182,61 @@ class App:
         return BleLink(self.opts.get('adapter'))
 
     async def run_adapter(self):
-        quiet = 0
+        quiet, stuck, unseen_since, last_reset = 0, 0, None, 0
         while True:
             link = self.link = self.make_link()
+            seen = False
             try:
                 await link.open()
+                seen = True
+                unseen_since = None
                 self.say(f'Adapter found: {getattr(link, "name", "")}')
                 self.engine = Engine(link, self.say, float(self.opts['engine_litres']))
                 await self.engine.connect()
                 self.set_connected(True)
-                quiet = 0
+                quiet = stuck = 0
                 await self.poll()
+            except AdapterStuck as e:
+                seen = True
+                stuck += 1
+                self.say(f'{e} (try {stuck}).')
             except LinkError as e:
+                if not seen and unseen_since is None:
+                    unseen_since = time.monotonic()
                 if quiet % 30 == 0:   # don't fill the log while the van is parked
                     self.say(str(e))
                 quiet += 1
             except Exception as e:
                 log.exception('Adapter problem')   # full detail in the add-on's Log tab
                 self.say(f'Adapter problem: {e or type(e).__name__} – reconnecting.')
+                if seen:
+                    stuck += 1
             finally:
                 self.set_connected(False)
                 await link.close()
             if self.trips.cur and time.monotonic() - self.last_seen > GAP_CLOSE:
                 await self.finish_trip()
+            if isinstance(link, BleLink):
+                now = time.monotonic()
+                why = None
+                if stuck >= STUCK_RESET:
+                    why = f'the adapter was seen {stuck} times but would not work'
+                elif stuck and not seen:   # a half-finished connection can leave it hidden until reset (13 Dec)
+                    why = 'the adapter disappeared after a failed connection'
+                elif unseen_since and now - unseen_since > UNSEEN_RESET and now - last_reset > (1800 if last_reset else 0):
+                    why = f'the adapter has not been seen for {round((now - unseen_since) / 60)} minutes'
+                if why:
+                    stuck, last_reset = 0, now
+                    await self.reset_bt(why)
             await asyncio.sleep(10)
+
+    async def reset_bt(self, why):
+        self.say(f'Restarting the Pi’s Bluetooth ({why}).')
+        try:
+            done = await asyncio.wait_for(reset_bluetooth(), 30)
+            self.say(f"Bluetooth restarted ({', '.join(done) or 'no controller found'}). Looking for the adapter again.")
+        except Exception as e:
+            self.say(f'Could not restart the Pi’s Bluetooth: {e or type(e).__name__}')
 
     def set_connected(self, on):
         if on == self.connected:

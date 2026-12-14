@@ -4,7 +4,7 @@ import asyncio
 import statistics
 import time
 
-from elm import hex_bytes, LinkError
+from elm import hex_bytes, LinkError, AdapterStuck
 
 u16 = lambda a, b: a * 256 + b
 def s16(a, b):
@@ -158,6 +158,11 @@ class Engine:
         for c in ('ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1', 'ATSP0'):
             r = await self.link.send(c, 4 if c == 'ATZ' else 2)
             if c == 'ATZ':
+                if r == 'TIMEOUT':   # a half-awake adapter sometimes needs a second reset
+                    await self.link.send('ATWS', 3)
+                    r = await self.link.send('ATZ', 6)
+                if r == 'TIMEOUT':
+                    raise AdapterStuck('Adapter connected but is not answering commands')
                 self.log('Adapter: ' + ' '.join(r.split()))
         if not self.parse01(await self.link.send('0100', 10), '00', None):
             raise LinkError('The van didn’t answer (ignition off?)')

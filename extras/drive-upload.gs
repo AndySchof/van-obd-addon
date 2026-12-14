@@ -1,7 +1,8 @@
 /**
- * Van OBD → Google Drive (version 2).
+ * Van OBD → Google Drive (version 3).
  * - Saves each trip CSV the add-on sends into a "Van trips" folder in your Drive.
- * - Adds a row to the "Van trip log" spreadsheet in that folder (one row per trip).
+ * - Adds a row to the "Van trip log" spreadsheet in that folder (one row per trip; a trip sent again
+ *   updates its row rather than adding another).
  * - Emails you the weekly van health report: any file whose name starts "Van report" that appears in your
  *   Drive (the weekly Claude check writes it) is emailed to you, then moved into "Van trips/Reports".
  *
@@ -81,7 +82,32 @@ function logTrip_(folder, s, url) {
     byLabel[LABELS[k] || k] = Array.isArray(v) ? v.join(' ') : (v === null || v === undefined ? '' : v);
   });
   byLabel['CSV'] = url;
-  sh.appendRow(head.map(h => (h in byLabel ? byLabel[h] : '')));
+  const row = head.map(h => (h in byLabel ? byLabel[h] : ''));
+  const fileCol = head.indexOf(LABELS.file) + 1;   // same trip sent again (a retry)? update its row
+  const last = sh.getLastRow();
+  if (s.file && fileCol > 0 && last > 1) {
+    const names = sh.getRange(2, fileCol, last - 1, 1).getValues();
+    for (let i = names.length - 1; i >= 0; i--) {
+      if (names[i][0] === s.file) { sh.getRange(i + 2, 1, 1, row.length).setValues([row]); return; }
+    }
+  }
+  sh.appendRow(row);
+}
+
+// Run once from the editor if the sheet already has repeated rows for the same trip: keeps the newest of each.
+function removeDuplicateTrips() {
+  const files = getFolder_(FOLDER).getFilesByName(SHEET);
+  if (!files.hasNext()) return;
+  const sh = SpreadsheetApp.open(files.next()).getSheets()[0];
+  const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+  const col = head.indexOf(LABELS.file);
+  if (col < 0 || sh.getLastRow() < 3) return;
+  const names = sh.getRange(2, col + 1, sh.getLastRow() - 1, 1).getValues().map(r => r[0]);
+  const seen = {};
+  for (let i = names.length - 1; i >= 0; i--) {
+    if (!names[i]) continue;
+    if (seen[names[i]]) sh.deleteRow(i + 2); else seen[names[i]] = 1;
+  }
 }
 
 // ----- Weekly report email -----

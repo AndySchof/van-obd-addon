@@ -22,6 +22,55 @@ class LinkError(Exception):
     pass
 
 
+class AdapterStuck(LinkError):
+    """The adapter was seen but wouldn't connect, or connected but didn't answer: a state that a plain retry often
+    doesn't clear, so the add-on escalates (forget the adapter, then restart the Pi's Bluetooth)."""
+
+
+# ---------- BlueZ (the Pi's Bluetooth) over D-Bus ----------
+async def _bluez(fn):
+    from dbus_fast import BusType
+    from dbus_fast.aio import MessageBus
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    try:
+        return await fn(bus)
+    finally:
+        bus.disconnect()
+
+
+async def _call(bus, path, iface, member, signature='', body=None):
+    from dbus_fast import Message, MessageType
+    r = await bus.call(Message(destination='org.bluez', path=path, interface=iface, member=member,
+                               signature=signature, body=body or []))
+    if r.message_type == MessageType.ERROR:
+        raise RuntimeError(f"{r.error_name}: {' '.join(map(str, r.body))}".strip())
+    return r
+
+
+async def _objects(bus):
+    r = await _call(bus, '/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects')
+    return r.body[0]
+
+
+async def reset_bluetooth():
+    """Switch the Pi's own Bluetooth off and on again. Clears most stuck states on the Pi's side (the adapter in
+    the van can still need unplugging if its own firmware has hung). Returns the controllers reset, e.g. ['hci0']."""
+    from dbus_fast import Variant
+
+    async def go(bus):
+        done = []
+        for path, ifaces in (await _objects(bus)).items():
+            if 'org.bluez.Adapter1' not in ifaces:
+                continue
+            for on in (False, True):
+                await _call(bus, path, 'org.freedesktop.DBus.Properties', 'Set', 'ssv',
+                            ['org.bluez.Adapter1', 'Powered', Variant('b', on)])
+                await asyncio.sleep(3)
+            done.append(path.rsplit('/', 1)[-1])
+        return done
+    return await _bluez(go)
+
+
 # ---------- Bluetooth LE (vLinker MC+, OBDLink CX and other BLE adapters) ----------
 class BleLink:
     """Finds the adapter by name or address, then uses its serial-style service: one characteristic we write
@@ -43,7 +92,17 @@ class BleLink:
             raise LinkError('Bluetooth adapter not found (van off, or out of range?)')
         self.name = f'{dev.name} ({dev.address})'
         self.client = BleakClient(dev, timeout=20)
-        await self.client.connect()
+        try:
+            await self.client.connect()
+            await self._setup()
+        except LinkError:
+            raise
+        except Exception as e:
+            await self.close()
+            await self._forget()   # clears what BlueZ remembers about it (a stale cache can block every reconnect)
+            raise AdapterStuck(f'Adapter seen but would not connect ({e or type(e).__name__})')
+
+    async def _setup(self):
         notify = write = None
         for svc in self.client.services:
             n = [c for c in svc.characteristics if {'notify', 'indicate'} & set(c.properties)]
@@ -53,7 +112,7 @@ class BleLink:
                 break
         if not notify:
             await self.client.disconnect()
-            raise LinkError('Connected, but the adapter has no serial service I recognise')
+            raise AdapterStuck('Connected, but the adapter has no serial service I recognise')
         self.write_char = write
         self.with_response = 'write' in write.properties and 'write-without-response' not in write.properties
         await self.client.start_notify(notify, self._on_data)
@@ -97,6 +156,22 @@ class BleLink:
         except Exception as e:
             log.info('Could not check for a leftover Bluetooth connection: %s', e)
             return False
+
+    async def _forget(self):
+        """Remove the adapter from BlueZ's device list; the next scan finds it afresh."""
+        async def go(bus):
+            for path, ifaces in (await _objects(bus)).items():
+                d = ifaces.get('org.bluez.Device1')
+                if not d:
+                    continue
+                name = d['Name'].value if 'Name' in d else (d['Alias'].value if 'Alias' in d else '')
+                if self._wanted(name, d['Address'].value if 'Address' in d else ''):
+                    await _call(bus, d['Adapter'].value, 'org.bluez.Adapter1', 'RemoveDevice', 'o', [path])
+                    log.info('Forgot the Bluetooth adapter %s so it is found afresh', name)
+        try:
+            await asyncio.wait_for(_bluez(go), 15)
+        except Exception as e:
+            log.info('Could not forget the Bluetooth adapter: %s', e)
 
     def _on_data(self, _, data):
         self.buf += data.decode('latin-1')
