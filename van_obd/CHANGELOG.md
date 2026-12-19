@@ -1,3 +1,10 @@
+## 0.3.8
+- USB: a trip is now saved (and sent to Google Drive) 10 minutes after the van is switched off. In 0.3.6–0.3.7 the
+  parked wait never ran that check, so the trip stayed open and "Record trip" stayed on.
+- USB adapter sleep: after 10 minutes parked the add-on stops talking to the adapter so it can sleep, and listens
+  for it waking itself when the engine starts. As a fallback it checks every 10 minutes.
+- The dashboard blanks the gauges when the van disconnects, instead of showing the last readings frozen.
+
 ## 0.3.7
 - USB: the adapter is now found by its USB name (e.g. "vLinker FS"), not by port number. 0.3.6 used the default
   /dev/ttyUSB0, which on this Pi belongs to another USB device; the vLinker was on ttyUSB1, so nothing connected.

@@ -194,7 +194,7 @@ class App:
                     if not usb_told:
                         self.say(f'USB adapter found on {link.name}. Waking it…')
                         usb_told = True
-                    await link.wait_for_van(self.say)   # wakes the adapter, then waits cheaply while parked
+                    await link.wait_for_van(self.say, self.parked_tick)   # wakes the adapter, then waits cheaply while parked
                     stuck = 0
                 else:
                     self.say(f'Adapter found: {getattr(link, "name", "")}')
@@ -245,6 +245,11 @@ class App:
                     await self.reset_usb(link.port)
             await asyncio.sleep(10)
 
+    async def parked_tick(self):
+        """Called while the USB adapter waits for the van: save the trip once the van has been off for 10 minutes."""
+        if self.trips.cur and time.monotonic() - self.last_seen > GAP_CLOSE:
+            await self.finish_trip()
+
     async def reset_usb(self, port):
         self.say(f'The USB adapter is plugged in but not answering, so resetting its USB connection ({port}).')
         try:
@@ -268,6 +273,7 @@ class App:
         self.connected = on
         self.ha.pub('connected', 'ON' if on else 'OFF')
         if not on:
+            self.broadcast({'type': 'state', 's': {}})   # blank the dashboard, don't leave the last readings frozen
             self.say('Van disconnected' + (' – recording paused; it continues if the van is back within 10 minutes.' if self.trips.cur else '.'))
         self.publish_status()
 
@@ -327,7 +333,7 @@ class App:
         await ws.send_str(json.dumps(self.status()))
         await ws.send_str(json.dumps({'type': 'logs', 'lines': list(self.logs)}))
         await ws.send_str(json.dumps({'type': 'trips', 'list': self.trips.list()[:50]}))
-        if self.engine and self.engine.state:
+        if self.connected and self.engine and self.engine.state:
             await ws.send_str(json.dumps({'type': 'state', 's': {k: v for k, v in self.engine.state.items() if v is not None}}))
         try:
             async for msg in ws:

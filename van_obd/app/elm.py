@@ -375,19 +375,52 @@ class SerialLink:
         m = re.search(r'(\d{1,2}\.\d)\s*V', await self.send('ATRV', 2))
         return float(m.group(1)) if m else None
 
-    async def wait_for_van(self, say, parked_secs=15, low_secs=60, low_volts=12.2, try_every=300):
-        """While the van is parked, keep the adapter awake cheaply and wait for the engine.
+    def _listen(self, secs):
+        """Send nothing; return whatever the adapter says by itself within secs (it prints its name when it wakes)."""
+        buf, end = b'', time.monotonic() + secs
+        while time.monotonic() < end:
+            buf += self.ser.read(256)
+            if buf and not self.ser.in_waiting:
+                time.sleep(0.2)
+                if not self.ser.in_waiting:
+                    break
+        return buf.decode('latin-1')
 
-        Every 15 s it reads the battery voltage from the adapter (no traffic to the van). It only asks the van
-        itself (0100) when the voltage says something changed: engine running (13.0 V+), a jump of 0.3 V either
-        way (ignition on, glow plugs, fuel pump), or every 5 minutes. A low battery (below 12.2 V) slows the checks
-        to every minute and stops the 5-minute ask, so a parked van isn't drained or woken.
+    async def wait_for_van(self, say, tick=None, parked_secs=15, low_secs=60, low_volts=12.2, try_every=300,
+                           sleep_after=600, sleep_check=600):
+        """While the van is parked, wait for the engine without draining the battery.
+
+        For the first 10 minutes it reads the battery voltage from the adapter every 15 s (no traffic to the van) and
+        only asks the van itself (0100) when something changes: 13.0 V+ (engine running), a 0.3 V jump, or every
+        5 minutes. Below 12.2 V it checks once a minute.
+        After 10 minutes it stops talking altogether so the adapter can go to sleep, and just listens: when the engine
+        starts, the adapter wakes itself and prints its name, which ends the wait. As a fallback it also checks every
+        10 minutes (in case this adapter doesn't wake itself). tick() is awaited every few seconds (it closes a finished trip).
         Returns as soon as the van answers."""
         await self.wake()
         for c in ('ATE0', 'ATS0', 'ATSP0'):
             await self.send(c, 2)
         prev, last_ask, told, misses = None, None, False, 0
+        since = time.monotonic()
+        run = lambda *a: asyncio.get_running_loop().run_in_executor(None, *a)
         while True:
+            if time.monotonic() - since >= sleep_after:
+                say('Van still parked: letting the USB adapter sleep. It wakes when the engine starts.')
+                last = time.monotonic()
+                woke = ''
+                while not woke and time.monotonic() - last < sleep_check:
+                    try:
+                        woke = (await run(self._listen, 10)).strip()
+                    except Exception as e:
+                        raise LinkError(f'USB adapter: {e}')
+                    if tick:
+                        await tick()
+                if woke:
+                    say(f'USB adapter woke by itself ({" ".join(woke.split())[:40]}) – checking the van.')
+                await self.wake()
+                for c in ('ATE0', 'ATS0'):
+                    await self.send(c, 2)
+                since, prev, last_ask, told = time.monotonic(), None, None, bool(not woke)
             v = await self.voltage()
             if v is None:
                 misses += 1
@@ -407,14 +440,18 @@ class SerialLink:
                     say(f'Van is awake (battery {v} V) – connecting.' if v else 'Van is awake – connecting.')
                     return v
             if not told and v is not None:
-                say(f'Van parked (battery {v} V). The USB adapter is awake and checking every {parked_secs} s; '
-                    f'it connects as soon as the engine starts.')
+                say(f'Van parked (battery {v} V). Checking every {parked_secs} s for 10 minutes, then the USB adapter '
+                    f'is left to sleep until the engine starts.')
                 told = True
             if low and prev is not None and prev >= low_volts:
                 say(f'Battery is low ({v} V): checking only once a minute until the engine starts.')
             if v is not None:
                 prev = v
-            await asyncio.sleep(low_secs if low else parked_secs)
+            end = time.monotonic() + (low_secs if low else parked_secs)
+            while time.monotonic() < end:
+                if tick:
+                    await tick()
+                await asyncio.sleep(min(5, max(0, end - time.monotonic())))
 
     async def close(self):
         try:
