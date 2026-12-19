@@ -209,23 +209,55 @@ class BleLink:
 
 
 # ---------- USB (vLinker FS and other USB adapters) ----------
-USB_HINTS = ('vlinker', 'vgate', 'obd', 'elm', 'ftdi', 'ft232', 'ch340', 'cp210', 'silicon_labs', 'prolific', 'usb')
+OBD_HINTS = ('vlinker', 'vgate', 'obdlink', 'obd', 'elm327', 'elm')
+
+
+def usb_info(port):
+    """Manufacturer and product of the USB device behind a serial port, read from /sys
+    (e.g. 'www.vgatemall.com vLinker FS'). Empty if it can't be found."""
+    import os
+    try:
+        tty = os.path.basename(os.path.realpath(port))
+        d = os.path.realpath(f'/sys/class/tty/{tty}/device')
+        while d != '/' and not os.path.exists(os.path.join(d, 'idVendor')):
+            d = os.path.dirname(d)
+        out = []
+        for f in ('manufacturer', 'product'):
+            try:
+                out.append(open(os.path.join(d, f)).read().strip())
+            except Exception:
+                pass
+        return ' '.join(out)
+    except Exception:
+        return ''
+
+
+def is_obd(info):
+    return any(h in info.lower() for h in OBD_HINTS)
+
+
+def serial_ports():
+    import glob
+    return sorted(glob.glob('/dev/ttyUSB*')) + sorted(glob.glob('/dev/ttyACM*'))
 
 
 def find_serial(wanted=''):
-    """The configured port if it exists, otherwise the most likely USB serial port. The name can change
-    (ttyUSB0 → ttyUSB1) when the adapter re-appears after the van has slept, so look by-id first."""
+    """Which port to use. A port chosen in the settings is used as given, except the default /dev/ttyUSB0, which is
+    only a fallback: other USB serial devices (battery monitors, solar controllers) often take ttyUSB0, and the
+    adapter's number can change after the van has slept. So look for the adapter by its USB name first."""
     import glob
     import os
-    if wanted and wanted != 'auto' and os.path.exists(wanted):
+    if wanted and wanted not in ('auto', '/dev/ttyUSB0') and os.path.exists(wanted):
         return wanted
-    by_id = sorted(glob.glob('/dev/serial/by-id/*'))
-    for hint in USB_HINTS:
-        for p in by_id:
-            if hint in os.path.basename(p).lower():
-                return p
-    plain = sorted(glob.glob('/dev/ttyUSB*')) + sorted(glob.glob('/dev/ttyACM*'))
-    return (by_id or plain or [None])[0]
+    for p in sorted(glob.glob('/dev/serial/by-id/*')):
+        if is_obd(os.path.basename(p)):
+            return p
+    for p in serial_ports():
+        if is_obd(usb_info(p)):
+            return p
+    if wanted and os.path.exists(wanted):
+        return wanted
+    return None
 
 
 def usb_reset(port):
@@ -252,6 +284,8 @@ class SerialLink:
     def __init__(self, port='/dev/ttyUSB0'):
         self.wanted = port or ''
         self.port = None
+        self.info = ''
+        self.trusted = False
         self.ser = None
         self.late = False
 
@@ -259,12 +293,15 @@ class SerialLink:
         import serial
         self.port = find_serial(self.wanted)
         if not self.port:
-            raise LinkError(f'USB adapter not found (nothing plugged in on {self.wanted or "any USB port"})')
+            seen = ', '.join(f'{p} ({usb_info(p) or "unknown"})' for p in serial_ports()) or 'none'
+            raise LinkError(f'USB OBD adapter not found. USB serial devices on the Pi: {seen}')
+        self.info = usb_info(self.port)
+        self.trusted = is_obd(self.info) or self.port == self.wanted != '/dev/ttyUSB0'
         try:
-            self.ser = serial.Serial(self.port, 115200, timeout=0.05)
+            self.ser = serial.Serial(self.port, 115200, timeout=0.05, write_timeout=2)
         except Exception as e:
             raise LinkError(f'USB adapter not found on {self.port}: {e}')
-        self.name = self.port
+        self.name = f'{self.port} ({self.info})' if self.info else self.port
 
     def _exchange(self, cmd, timeout):
         if self.late:   # a reply that arrived after a timeout would be mistaken for the next answer
@@ -315,6 +352,14 @@ class SerialLink:
         """Get a '>' prompt out of the adapter however asleep it is: returns, then DTR, then a warm start."""
         run = lambda *a: asyncio.get_running_loop().run_in_executor(None, *a)
         try:
+            if not self.trusted:   # not obviously an OBD adapter: only a gentle check, never DTR / resets
+                if await run(self._nudge, False):
+                    r = (await self.send('ATI', 2)).upper()
+                    if any(h in r for h in ('ELM', 'VLINKER', 'STN', 'OBD')):
+                        self.trusted = True
+                        return
+                raise LinkError(f'{self.name} is not an OBD adapter (it may be another USB device) – '
+                                f'set serial_port in the add-on Configuration to the adapter\'s port')
             if await run(self._nudge, False) or await run(self._nudge, True):
                 return
             if (await self.send('ATWS', 3)) != 'TIMEOUT' or (await self.send('ATZ', 6)) != 'TIMEOUT':

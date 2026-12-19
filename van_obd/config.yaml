@@ -1,5 +1,5 @@
 name: Van OBD
-version: "0.3.6"
+version: "0.3.7"
 slug: van_obd
 description: Live engine data from an OBD adapter (Bluetooth or USB), trip recording and an engine dashboard.
 url: https://github.com/AndySchof/van-obd-addon

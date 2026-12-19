@@ -192,7 +192,7 @@ class App:
                 unseen_since = None
                 if isinstance(link, SerialLink):
                     if not usb_told:
-                        self.say(f'USB adapter found on {link.name}.')
+                        self.say(f'USB adapter found on {link.name}. Waking it…')
                         usb_told = True
                     await link.wait_for_van(self.say)   # wakes the adapter, then waits cheaply while parked
                     stuck = 0
@@ -238,7 +238,7 @@ class App:
                 if why:
                     stuck, last_reset = 0, now
                     await self.reset_bt(why)
-            if isinstance(link, SerialLink) and stuck >= STUCK_RESET and link.port:
+            if isinstance(link, SerialLink) and stuck >= STUCK_RESET and link.port and getattr(link, 'trusted', False):
                 now = time.monotonic()
                 if now - last_reset > (1800 if last_reset else 0):
                     last_reset = now

@@ -1,3 +1,10 @@
+## 0.3.7
+- USB: the adapter is now found by its USB name (e.g. "vLinker FS"), not by port number. 0.3.6 used the default
+  /dev/ttyUSB0, which on this Pi belongs to another USB device; the vLinker was on ttyUSB1, so nothing connected.
+  If the adapter isn't found, the log lists the USB serial devices it can see.
+- A device that isn't recognisably an OBD adapter only gets a single gentle check: no DTR toggling, resets or
+  USB reset. Serial writes now time out instead of hanging.
+
 ## 0.3.6
 - USB adapters (vLinker FS): the add-on now wakes a sleeping adapter (bare returns, then DTR, then a warm start)
   instead of giving up. While the van is parked it reads the battery voltage from the adapter every 15 s, which
