@@ -10,7 +10,7 @@ from collections import deque
 
 from aiohttp import web
 
-from elm import BleLink, SerialLink, SimLink, LinkError, AdapterStuck, reset_bluetooth
+from elm import BleLink, SerialLink, SimLink, LinkError, AdapterStuck, reset_bluetooth, usb_reset
 from obd import Engine
 from ha import HA, ha_values
 from trips import Trips
@@ -182,7 +182,7 @@ class App:
         return BleLink(self.opts.get('adapter'))
 
     async def run_adapter(self):
-        quiet, stuck, unseen_since, last_reset = 0, 0, None, 0
+        quiet, stuck, unseen_since, last_reset, usb_told = 0, 0, None, 0, False
         while True:
             link = self.link = self.make_link()
             seen = False
@@ -190,7 +190,14 @@ class App:
                 await link.open()
                 seen = True
                 unseen_since = None
-                self.say(f'Adapter found: {getattr(link, "name", "")}')
+                if isinstance(link, SerialLink):
+                    if not usb_told:
+                        self.say(f'USB adapter found on {link.name}.')
+                        usb_told = True
+                    await link.wait_for_van(self.say)   # wakes the adapter, then waits cheaply while parked
+                    stuck = 0
+                else:
+                    self.say(f'Adapter found: {getattr(link, "name", "")}')
                 self.engine = Engine(link, self.say, float(self.opts['engine_litres']))
                 await self.engine.connect()
                 self.set_connected(True)
@@ -199,8 +206,11 @@ class App:
             except AdapterStuck as e:
                 seen = True
                 stuck += 1
-                self.say(f'{e} (try {stuck}).')
+                if stuck <= STUCK_RESET or stuck % 30 == 0:
+                    self.say(f'{e} (try {stuck}).')
             except LinkError as e:
+                if not seen:
+                    usb_told = False
                 if not seen and unseen_since is None:
                     unseen_since = time.monotonic()
                 if quiet % 30 == 0:   # don't fill the log while the van is parked
@@ -228,7 +238,21 @@ class App:
                 if why:
                     stuck, last_reset = 0, now
                     await self.reset_bt(why)
+            if isinstance(link, SerialLink) and stuck >= STUCK_RESET and link.port:
+                now = time.monotonic()
+                if now - last_reset > (1800 if last_reset else 0):
+                    last_reset = now
+                    await self.reset_usb(link.port)
             await asyncio.sleep(10)
+
+    async def reset_usb(self, port):
+        self.say(f'The USB adapter is plugged in but not answering, so resetting its USB connection ({port}).')
+        try:
+            name = await self.loop.run_in_executor(None, usb_reset, port)
+            self.say(f'USB reset done ({name}). Trying the adapter again.')
+        except Exception as e:
+            self.say(f'Could not reset the USB adapter: {e or type(e).__name__}. If this keeps happening, unplug it and plug it back in.')
+        await asyncio.sleep(5)
 
     async def reset_bt(self, why):
         self.say(f'Restarting the Pi’s Bluetooth ({why}).')

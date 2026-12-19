@@ -1,3 +1,11 @@
+## 0.3.6
+- USB adapters (vLinker FS): the add-on now wakes a sleeping adapter (bare returns, then DTR, then a warm start)
+  instead of giving up. While the van is parked it reads the battery voltage from the adapter every 15 s, which
+  sends nothing to the van, and only asks the van itself when something changes (13.0 V+ engine running, a 0.3 V
+  jump, or every 5 minutes). Below 12.2 V it checks once a minute. Previously it asked the van every 10 s.
+- If the USB port name changes (ttyUSB0 → ttyUSB1) the adapter is found automatically.
+- If the adapter is plugged in but won't answer 3 times, its USB connection is reset (at most every 30 minutes).
+
 ## 0.3.5
 - Bluetooth recovery: if a connection attempt fails part-way, the Pi now forgets the adapter and, if it then
   vanishes or keeps failing (3 tries), switches its own Bluetooth off and on again. Previously a half-finished

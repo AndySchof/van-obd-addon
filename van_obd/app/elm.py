@@ -209,14 +209,57 @@ class BleLink:
 
 
 # ---------- USB (vLinker FS and other USB adapters) ----------
+USB_HINTS = ('vlinker', 'vgate', 'obd', 'elm', 'ftdi', 'ft232', 'ch340', 'cp210', 'silicon_labs', 'prolific', 'usb')
+
+
+def find_serial(wanted=''):
+    """The configured port if it exists, otherwise the most likely USB serial port. The name can change
+    (ttyUSB0 → ttyUSB1) when the adapter re-appears after the van has slept, so look by-id first."""
+    import glob
+    import os
+    if wanted and wanted != 'auto' and os.path.exists(wanted):
+        return wanted
+    by_id = sorted(glob.glob('/dev/serial/by-id/*'))
+    for hint in USB_HINTS:
+        for p in by_id:
+            if hint in os.path.basename(p).lower():
+                return p
+    plain = sorted(glob.glob('/dev/ttyUSB*')) + sorted(glob.glob('/dev/ttyACM*'))
+    return (by_id or plain or [None])[0]
+
+
+def usb_reset(port):
+    """Reset the USB device behind a serial port (like unplugging it and plugging it back in). Returns its name."""
+    import fcntl
+    import os
+    tty = os.path.basename(os.path.realpath(port))
+    d = os.path.realpath(f'/sys/class/tty/{tty}/device')
+    while d != '/' and not os.path.exists(os.path.join(d, 'devnum')):
+        d = os.path.dirname(d)
+    if d == '/':
+        raise RuntimeError(f'no USB device found behind {port}')
+    rd = lambda f: open(os.path.join(d, f)).read().strip()
+    bus, dev = int(rd('busnum')), int(rd('devnum'))
+    with open(f'/dev/bus/usb/{bus:03d}/{dev:03d}', 'wb') as f:
+        fcntl.ioctl(f, 0x5514)   # USBDEVFS_RESET
+    try:
+        return rd('product')
+    except Exception:
+        return f'USB device {bus}-{dev}'
+
+
 class SerialLink:
     def __init__(self, port='/dev/ttyUSB0'):
-        self.port = port or '/dev/ttyUSB0'
+        self.wanted = port or ''
+        self.port = None
         self.ser = None
         self.late = False
 
     async def open(self):
         import serial
+        self.port = find_serial(self.wanted)
+        if not self.port:
+            raise LinkError(f'USB adapter not found (nothing plugged in on {self.wanted or "any USB port"})')
         try:
             self.ser = serial.Serial(self.port, 115200, timeout=0.05)
         except Exception as e:
@@ -239,17 +282,101 @@ class SerialLink:
         self.late = True
         return 'TIMEOUT'
 
+    def _nudge(self, toggle_dtr):
+        """Wake a sleeping adapter: (optionally) drop and raise DTR, then send bare returns until it gives a '>'."""
+        if toggle_dtr:
+            self.ser.dtr = False
+            time.sleep(0.2)
+            self.ser.dtr = True
+            time.sleep(0.5)
+        for _ in range(6):
+            self.ser.reset_input_buffer()
+            self.ser.write(b'\r')
+            buf, end = '', time.monotonic() + 0.6
+            while time.monotonic() < end:
+                chunk = self.ser.read(64)
+                if chunk:
+                    buf += chunk.decode('latin-1')
+                    if '>' in buf:
+                        time.sleep(0.1)
+                        self.ser.reset_input_buffer()
+                        self.late = False
+                        return True
+            time.sleep(0.3)
+        return False
+
     async def send(self, cmd, timeout=3.0):
         try:
             return await asyncio.get_running_loop().run_in_executor(None, self._exchange, cmd, timeout)
         except Exception as e:
             raise LinkError(f'USB adapter: {e}')
 
+    async def wake(self):
+        """Get a '>' prompt out of the adapter however asleep it is: returns, then DTR, then a warm start."""
+        run = lambda *a: asyncio.get_running_loop().run_in_executor(None, *a)
+        try:
+            if await run(self._nudge, False) or await run(self._nudge, True):
+                return
+            if (await self.send('ATWS', 3)) != 'TIMEOUT' or (await self.send('ATZ', 6)) != 'TIMEOUT':
+                return
+        except LinkError:
+            raise
+        except Exception as e:
+            raise LinkError(f'USB adapter: {e}')
+        raise AdapterStuck('USB adapter is plugged in but not answering')
+
+    async def voltage(self):
+        """Battery voltage measured by the adapter itself (ATRV). Sends nothing to the van, so it can't wake it."""
+        m = re.search(r'(\d{1,2}\.\d)\s*V', await self.send('ATRV', 2))
+        return float(m.group(1)) if m else None
+
+    async def wait_for_van(self, say, parked_secs=15, low_secs=60, low_volts=12.2, try_every=300):
+        """While the van is parked, keep the adapter awake cheaply and wait for the engine.
+
+        Every 15 s it reads the battery voltage from the adapter (no traffic to the van). It only asks the van
+        itself (0100) when the voltage says something changed: engine running (13.0 V+), a jump of 0.3 V either
+        way (ignition on, glow plugs, fuel pump), or every 5 minutes. A low battery (below 12.2 V) slows the checks
+        to every minute and stops the 5-minute ask, so a parked van isn't drained or woken.
+        Returns as soon as the van answers."""
+        await self.wake()
+        for c in ('ATE0', 'ATS0', 'ATSP0'):
+            await self.send(c, 2)
+        prev, last_ask, told, misses = None, None, False, 0
+        while True:
+            v = await self.voltage()
+            if v is None:
+                misses += 1
+                if misses >= 2:   # dozed off between checks: nudge it again (raises AdapterStuck if it won't wake)
+                    await self.wake()
+                    misses = 0
+            else:
+                misses = 0
+            now = time.monotonic()
+            running = v is not None and v >= 13.0
+            changed = v is not None and prev is not None and abs(v - prev) >= 0.3
+            low = v is not None and v < low_volts
+            if running or changed or (not low and (last_ask is None or now - last_ask >= try_every)):
+                last_ask = now
+                r = re.sub(r'\s', '', await self.send('0100', 10)).upper()
+                if '4100' in r:
+                    say(f'Van is awake (battery {v} V) – connecting.' if v else 'Van is awake – connecting.')
+                    return v
+            if not told and v is not None:
+                say(f'Van parked (battery {v} V). The USB adapter is awake and checking every {parked_secs} s; '
+                    f'it connects as soon as the engine starts.')
+                told = True
+            if low and prev is not None and prev >= low_volts:
+                say(f'Battery is low ({v} V): checking only once a minute until the engine starts.')
+            if v is not None:
+                prev = v
+            await asyncio.sleep(low_secs if low else parked_secs)
+
     async def close(self):
         try:
             self.ser and self.ser.close()
         except Exception:
             pass
+        self.ser = None
 
 
 # ---------- A simulated automatic van for testing (answers like a real adapter) ----------

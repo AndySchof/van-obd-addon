@@ -8,7 +8,7 @@ Reads the van's engine through an OBD adapter, puts the readings into Home Assis
 - **Bluetooth (`connection: ble`)** – a Bluetooth Low Energy adapter left in the OBD socket, e.g. vLinker MC+.
   It's found automatically by name; to pick a specific one, put its name or address in `adapter`.
   Choose one that sleeps when the van is off, so it doesn't drain the battery.
-- **USB (`connection: usb`)** – e.g. vLinker FS on a cable. `serial_port` is usually `/dev/ttyUSB0`.
+- **USB (`connection: usb`)** – e.g. vLinker FS on a cable, plugged into the Pi that runs Home Assistant. `serial_port` is usually `/dev/ttyUSB0`; if that isn't there, the add-on finds the adapter itself. It wakes a sleeping adapter, and while the van is parked it only reads the battery voltage from the adapter (nothing is sent to the van) and connects as soon as the engine starts.
 - **Demo (`connection: demo`)** – a simulated automatic van for trying things out.
 
 When the van is off the add-on waits and reconnects by itself when the engine starts.
