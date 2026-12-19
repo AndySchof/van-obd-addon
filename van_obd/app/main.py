@@ -114,6 +114,7 @@ class App:
         if not self.trips.cur:
             return
         extra = self.engine.egr.summary() if self.engine else {}
+        extra['adapter'] = {'usb': 'USB', 'ble': 'Bluetooth', 'demo': 'Demo'}.get(self.opts['connection'], self.opts['connection'])
         if self.engine and self.connected:
             try:
                 codes = await self.engine.read_codes()

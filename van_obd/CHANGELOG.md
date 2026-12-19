@@ -4,6 +4,9 @@
 - USB adapter sleep: after 10 minutes parked the add-on stops talking to the adapter so it can sleep, and listens
   for it waking itself when the engine starts. As a fallback it checks every 10 minutes.
 - The dashboard blanks the gauges when the van disconnects, instead of showing the last readings frozen.
+- Adapter benchmark: each trip now records the adapter (USB or Bluetooth), readings per second and data dropouts
+  (no reading for over 2 s). They appear as new columns in "Van trip log" automatically; paste Drive script v4
+  (extras/drive-upload.gs) for tidy column names.
 
 ## 0.3.7
 - USB: the adapter is now found by its USB name (e.g. "vLinker FS"), not by port number. 0.3.6 used the default

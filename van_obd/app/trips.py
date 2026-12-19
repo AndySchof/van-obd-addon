@@ -112,7 +112,7 @@ class Trips:
         w = csv.writer(f)
         w.writerow(KEYS)
         self.cur = {'name': name, 'file': f, 'w': w, 'start': now, 'last_t': None, 'rows': 0, 'km': 0.0, 'fuel_l': 0.0,
-                    'max': {}, 'odo0': None, 'odo1': None, 'moving_s': 0.0, 'health': Health(), 'vin': vin}
+                    'max': {}, 'gaps': 0, 't0': None, 'odo0': None, 'odo1': None, 'moving_s': 0.0, 'health': Health(), 'vin': vin}
         return name
 
     def add(self, s, t):
@@ -127,6 +127,10 @@ class Trips:
         c['rows'] += 1
         if c['rows'] % 50 == 0:
             c['file'].flush()
+        if c['t0'] is None:
+            c['t0'] = t
+        if c['last_t'] is not None and 2 < t - c['last_t'] < 300:   # a dropout: no reading for over 2 s while connected
+            c['gaps'] += 1
         dt = min(t - c['last_t'], 5) if c['last_t'] is not None else 0
         c['health'].add(s, t, dt)
         if c['last_t'] is not None:
@@ -178,6 +182,9 @@ class Trips:
             'fuel_litres': round(c['fuel_l'], 1) if c['fuel_l'] > 0.05 else None,
             'mpg': round(mi / (c['fuel_l'] / 4.54609), 1) if c['fuel_l'] > 0.2 else None,
         }
+        span = (c['last_t'] - c['t0']) if c['t0'] is not None and c['last_t'] else 0
+        summary['readings_per_s'] = round(c['rows'] / span, 1) if span > 30 else None   # adapter benchmark
+        summary['dropouts'] = c['gaps']
         summary.update(c['health'].summary())
         summary['vin6'] = c['vin'][-6:] if c['vin'] else ''
         summary.update(extra or {})

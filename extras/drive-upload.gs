@@ -45,7 +45,7 @@ function getFolder_(name, parent) {
 // Column headings for the summary fields the add-on sends. Anything new the add-on adds later gets its own
 // column automatically (headed with its field name), so the sheet never needs setting up again.
 const LABELS = {
-  start: 'Start', vin6: 'Van (VIN end)', miles: 'Miles', minutes: 'Minutes', avg_mph: 'Avg mph', max_mph: 'Max mph',
+  start: 'Start', vin6: 'Van (VIN end)', adapter: 'Adapter', readings_per_s: 'Readings per second', dropouts: 'Data dropouts (>2 s)', miles: 'Miles', minutes: 'Minutes', avg_mph: 'Avg mph', max_mph: 'Max mph',
   mpg: 'MPG', fuel_litres: 'Fuel (L)', max_rpm: 'Max rpm', max_boost_bar: 'Max boost (bar)',
   max_coolant: 'Max coolant °C', max_oil: 'Max oil °C', max_power_hp: 'Max hp',
   h_boost_short_bar: 'Full-load boost shortfall (bar)', h_boost_short_pct: 'Full-load boost short (% of time)',
